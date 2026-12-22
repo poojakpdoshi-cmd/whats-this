@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { createRequire } from 'node:module'
+import ts from 'typescript'
+import { tagJsx } from '../src/tag'
+import { inspect, describeKind, describeLabel, cardText, editorLink, mountOverlay } from '../src/overlay'
+
+;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = false
+
+const source = [
+  'const Shell = memo(function Shell({ children }) {',
+  '  return <main><h1>Checkout</h1>{children}</main>',
+  '})',
+  'function PayButton({ total, onPaid }) {',
+  '  function pay() { onPaid(total) }',
+  '  return <button className="pay" onClick={pay}>Pay {total}</button>',
+  '}',
+  'function App({ onPaid }) {',
+  '  return <Shell><p>Two items</p><PayButton total={140} onPaid={onPaid} /></Shell>',
+  '}',
+].join('\n')
+
+function renderApp(requireFrom: string, onPaid: (n: number) => void) {
+  const req = createRequire(requireFrom)
+  const React = req('react')
+  const { createRoot } = req('react-dom/client')
+  const { flushSync } = req('react-dom')
+  const tagged = tagJsx(source, '/proj/src/App.jsx', { root: '/proj' })!.code
+  // esbuild refuses to run inside jsdom, so compile JSX with TypeScript here.
+  const js = ts.transpileModule(tagged, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020 } }).outputText
+  const App = new Function('React', 'memo', js + '\nreturn App')(React, React.memo)
+  document.body.innerHTML = '<div id="root"></div>'
+  const root = createRoot(document.getElementById('root'))
+  flushSync(() => root.render(React.createElement(App, { onPaid })))
+  return { version: React.version as string, root }
+}
+
+const altClick = (el: Element, altKey = true) =>
+  el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey }))
+
+for (const [name, from] of [
+  ['React 19', `${process.cwd()}/package.json`],
+  ['React 18', `${process.cwd()}/test/react18/package.json`],
+] as const) {
+  describe(`overlay on ${name}`, () => {
+    let paid: ReturnType<typeof vi.fn>
+    beforeEach(() => {
+      document.documentElement.querySelectorAll('whats-this-overlay').forEach((n) => n.remove())
+      localStorage.clear()
+      paid = vi.fn()
+    })
+
+    it('reads the component chain and click handler from React', () => {
+      const { version } = renderApp(from, paid)
+      expect(version.startsWith(name === 'React 19' ? '19.' : '18.')).toBe(true)
+      const info = inspect(document.querySelector('button')!)!
+      expect(info.location).toEqual({ file: 'src/App.jsx', line: 6, column: 10 })
+      // PayButton is passed into Shell as children, so React draws it inside Shell.
+      expect(info.components).toEqual(['App', 'Shell', 'PayButton'])
+      expect(info.actions).toEqual([{ event: 'you click it', handler: 'pay' }])
+      const heading = inspect(document.querySelector('h1')!)!
+      expect(heading.components).toEqual(['App', 'Shell'])
+    })
+
+    it('Alt + click opens the card and does not trigger the app', () => {
+      renderApp(from, paid)
+      const overlay = mountOverlay({ root: '/proj', hint: false })
+      const button = document.querySelector('button')!
+      altClick(button)
+      expect(paid).not.toHaveBeenCalled()
+      const card = overlay.host.shadowRoot!.querySelector('.card') as HTMLElement
+      expect(card.style.display).toBe('block')
+      const text = card.textContent!
+      expect(text).toContain('This is a button that says "Pay 140"')
+      expect(text).toContain('Its code is in App.jsx, line 6.')
+      expect(text).toContain('It is drawn by the PayButton part of your app, which sits inside Shell, inside App.')
+      expect(text).toContain('When you click it, your app runs the function pay.')
+      expect((card.querySelector('a') as HTMLAnchorElement).href).toBe('vscode://file/proj/src/App.jsx:6:10')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(card.style.display).toBe('none')
+      overlay.destroy()
+    })
+
+    it('a normal click still works', () => {
+      renderApp(from, paid)
+      const overlay = mountOverlay({ root: '/proj', hint: false })
+      altClick(document.querySelector('button')!, false)
+      expect(paid).toHaveBeenCalledWith(140)
+      expect((overlay.host.shadowRoot!.querySelector('.card') as HTMLElement).style.display).not.toBe('block')
+      overlay.destroy()
+    })
+  })
+}
+
+describe('plain words', () => {
+  it('names common elements the way a beginner would', () => {
+    const el = (html: string) => { document.body.innerHTML = html; return document.body.firstElementChild! }
+    expect(describeKind(el('<input type="checkbox">'))).toBe('a checkbox')
+    expect(describeKind(el('<input>'))).toBe('a text box')
+    expect(describeKind(el('<div role="button"></div>'))).toBe('a button')
+    expect(describeKind(el('<nav></nav>'))).toBe('the navigation menu')
+    expect(describeKind(el('<marquee></marquee>'))).toBe('a <marquee> element')
+    expect(describeLabel(el('<input placeholder="Your email">'))).toBe('Your email')
+    expect(describeLabel(el(`<p>${'word '.repeat(30)}</p>`)).endsWith('...')).toBe(true)
+  })
+
+  it('says when nothing runs on click', () => {
+    document.body.innerHTML = '<p data-wt-loc="src/A.tsx:3:5">Hello</p>'
+    const { lines } = cardText(inspect(document.querySelector('p')!)!)
+    expect(lines).toContain('It only shows things. Nothing runs when you click it.')
+  })
+
+  it('builds editor links on Mac, Linux and Windows', () => {
+    const loc = { file: 'src/App.tsx', line: 4, column: 2 }
+    expect(editorLink('/Users/me/shop', loc)).toBe('vscode://file/Users/me/shop/src/App.tsx:4:2')
+    expect(editorLink('D:\\code\\shop\\', loc)).toBe('vscode://file/D:/code/shop/src/App.tsx:4:2')
+  })
+
+  it('shows the one-time hint only once', () => {
+    localStorage.clear()
+    const a = mountOverlay({ root: '/p' })
+    expect(a.host.shadowRoot!.querySelector('.hint')!.textContent).toContain('hold Alt')
+    a.destroy()
+    const b = mountOverlay({ root: '/p' })
+    expect(b.host.shadowRoot!.querySelector('.hint')).toBeNull()
+    b.destroy()
+  })
+})

@@ -1,0 +1,248 @@
+/**
+ * WhatsThis browser overlay (dev only).
+ * Hold Alt (Option on Mac) and move the mouse to see what each part is.
+ * Alt + click to open a card that says, in plain words, what you clicked,
+ * where its code lives, and which parts of the app it belongs to.
+ */
+import { parseLoc, type SourceLocation } from './loc.js'
+
+export interface OverlayOptions {
+  /** Absolute project root, used for "Open in editor" links. */
+  root: string
+  /** Attribute written by the Vite plugin. */
+  attribute?: string
+  /** Show the one-time "hold Alt and click" hint. Default true. */
+  hint?: boolean
+}
+
+export interface ClickInfo {
+  element: Element
+  kind: string
+  label: string
+  location: SourceLocation
+  components: string[]
+  actions: { event: string; handler: string }[]
+}
+
+// ---------- plain-words helpers (no DOM side effects, easy to test) ----------
+
+const KINDS: Record<string, string> = {
+  button: 'a button', a: 'a link', form: 'a form', img: 'a picture', video: 'a video',
+  h1: 'a heading', h2: 'a heading', h3: 'a heading', h4: 'a heading', h5: 'a heading', h6: 'a heading',
+  p: 'a paragraph', ul: 'a list', ol: 'a list', li: 'an item in a list', table: 'a table',
+  tr: 'a row in a table', td: 'a cell in a table', th: 'a table heading', label: 'a label',
+  select: 'a dropdown', option: 'a choice in a dropdown', textarea: 'a text box',
+  nav: 'the navigation menu', header: 'the top part of the page', footer: 'the bottom part of the page',
+  main: 'the main part of the page', section: 'a section', aside: 'a side panel', dialog: 'a pop-up',
+  span: 'a piece of text', svg: 'an icon or drawing', div: 'a box that groups things',
+}
+
+const INPUT_KINDS: Record<string, string> = {
+  checkbox: 'a checkbox', radio: 'a choice button', submit: 'a submit button', button: 'a button',
+  password: 'a password box', email: 'an email box', number: 'a number box', search: 'a search box',
+  file: 'a file picker', range: 'a slider', date: 'a date picker',
+}
+
+export function describeKind(el: Element): string {
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'input') return INPUT_KINDS[(el as HTMLInputElement).type] ?? 'a text box'
+  if (el.getAttribute('role') === 'button') return 'a button'
+  return KINDS[tag] ?? `a <${tag}> element`
+}
+
+/** Short visible text of the element, for "that says ...". */
+export function describeLabel(el: Element): string {
+  const aria = el.getAttribute('aria-label') ?? el.getAttribute('alt') ?? el.getAttribute('placeholder')
+  const raw = aria ?? (el as HTMLElement).innerText ?? el.textContent ?? ''
+  const text = raw.replace(/\s+/g, ' ').trim()
+  return text.length > 60 ? text.slice(0, 57) + '...' : text
+}
+
+const EVENT_WORDS: Record<string, string> = {
+  onClick: 'you click it', onSubmit: 'you submit it', onChange: 'you change it', onInput: 'you type in it',
+  onKeyDown: 'you press a key', onFocus: 'you select it', onBlur: 'you leave it',
+  onMouseEnter: 'your mouse moves over it', onDoubleClick: 'you double-click it',
+}
+
+// ---------- React internals (read only, dev builds) ----------
+
+function fiberOf(el: Element): any {
+  for (const key of Object.keys(el)) {
+    if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) return (el as any)[key]
+  }
+  return null
+}
+
+function componentName(type: any): string | null {
+  if (!type || typeof type === 'string') return null
+  if (typeof type === 'function') return type.displayName || type.name || null
+  // memo(), forwardRef(), lazy()
+  return type.displayName || componentName(type.type) || componentName(type.render) || null
+}
+
+/** Components from the outermost to the one that drew this element, e.g. ["App", "PayButton"]. */
+export function componentChain(el: Element): string[] {
+  const names: string[] = []
+  let fiber = fiberOf(el)
+  while (fiber) {
+    const name = componentName(fiber.type)
+    if (name && names[0] !== name) names.unshift(name)
+    fiber = fiber.return
+  }
+  return names
+}
+
+/** Event handlers React attached to this element, e.g. [{ event: "you click it", handler: "pay" }]. */
+export function elementActions(el: Element): { event: string; handler: string }[] {
+  const props = fiberOf(el)?.memoizedProps ?? {}
+  return Object.keys(props)
+    .filter((k) => /^on[A-Z]/.test(k) && typeof props[k] === 'function')
+    .map((k) => ({
+      event: EVENT_WORDS[k] ?? `the "${k.slice(2).toLowerCase()}" event happens`,
+      handler: props[k].name && props[k].name !== k ? props[k].name : 'an unnamed function',
+    }))
+}
+
+export function inspect(target: Element, attribute = 'data-wt-loc'): ClickInfo | null {
+  const element = target.closest(`[${attribute}]`)
+  if (!element) return null
+  const location = parseLoc(element.getAttribute(attribute) ?? '')
+  if (!location) return null
+  return {
+    element, location,
+    kind: describeKind(element),
+    label: describeLabel(element),
+    components: componentChain(element),
+    actions: elementActions(element),
+  }
+}
+
+export function editorLink(root: string, loc: SourceLocation): string {
+  const abs = `${root.replace(/\\/g, '/').replace(/\/$/, '')}/${loc.file}`
+  // Unix: vscode://file/home/me/app/src/App.tsx  Windows: vscode://file/D:/app/src/App.tsx
+  return `vscode://file${abs.startsWith('/') ? '' : '/'}${abs}:${loc.line}:${loc.column}`
+}
+
+/** The card's text as plain sentences. Kept separate so it can be tested and reused by the CLI/MCP later. */
+export function cardText(info: ClickInfo): { title: string; lines: string[] } {
+  const title = info.label ? `This is ${info.kind} that says "${info.label}"` : `This is ${info.kind}`
+  const fileName = info.location.file.split('/').pop()
+  const lines = [`Its code is in ${fileName}, line ${info.location.line}.`]
+  if (info.components.length) {
+    const own = info.components[info.components.length - 1]
+    lines.push(info.components.length > 1
+      ? `It is drawn by the ${own} part of your app, which sits inside ${info.components.slice(0, -1).reverse().join(', inside ')}.`
+      : `It is drawn by the ${own} part of your app.`)
+  }
+  for (const a of info.actions) lines.push(`When ${a.event}, your app runs ${a.handler === 'an unnamed function' ? a.handler : `the function ${a.handler}`}.`)
+  if (!info.actions.length && info.element.tagName.toLowerCase() !== 'button') lines.push('It only shows things. Nothing runs when you click it.')
+  return { title, lines }
+}
+
+// ---------- the overlay itself ----------
+
+const CSS = `
+:host { all: initial; }
+.box { position: fixed; pointer-events: none; border: 2px solid #2f6feb; background: rgba(47,111,235,.08); border-radius: 4px; z-index: 2147483646; display: none; }
+.tag { position: fixed; pointer-events: none; z-index: 2147483647; font: 12px/1.3 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 3px 7px; border-radius: 4px; display: none; white-space: nowrap; }
+.card { position: fixed; right: 16px; bottom: 16px; width: min(380px, calc(100vw - 32px)); z-index: 2147483647; font: 14px/1.5 system-ui, sans-serif; color: #1f2328; background: #fff; border: 1px solid #d0d7de; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 14px 16px; display: none; }
+.card h2 { font-size: 15px; margin: 0 28px 8px 0; }
+.card p { margin: 0 0 6px; }
+.card .muted { color: #59636e; font-size: 12px; margin-top: 10px; }
+.card a { color: #2f6feb; }
+.close { position: absolute; top: 8px; right: 10px; border: 0; background: none; font-size: 18px; cursor: pointer; color: #59636e; }
+.hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 20px; }
+@media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
+`
+
+export interface Overlay {
+  host: HTMLElement
+  open(info: ClickInfo): void
+  close(): void
+  destroy(): void
+}
+
+export function mountOverlay(options: OverlayOptions): Overlay {
+  const attribute = options.attribute ?? 'data-wt-loc'
+  const host = document.createElement('whats-this-overlay')
+  const shadow = host.attachShadow({ mode: 'open' })
+  shadow.innerHTML = `<style>${CSS}</style><div class="box"></div><div class="tag"></div>
+    <div class="card" role="dialog" aria-label="WhatsThis"><button class="close" aria-label="Close">×</button><div class="body"></div></div>`
+  document.documentElement.appendChild(host)
+  const box = shadow.querySelector('.box') as HTMLElement
+  const tag = shadow.querySelector('.tag') as HTMLElement
+  const card = shadow.querySelector('.card') as HTMLElement
+  const body = shadow.querySelector('.body') as HTMLElement
+
+  const hide = () => { box.style.display = 'none'; tag.style.display = 'none' }
+  const highlight = (info: ClickInfo) => {
+    const r = info.element.getBoundingClientRect()
+    Object.assign(box.style, { display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
+    tag.textContent = `${info.kind} · ${info.location.file.split('/').pop()} line ${info.location.line}`
+    Object.assign(tag.style, { display: 'block', left: `${Math.max(4, r.left)}px`, top: `${Math.max(4, r.top - 24)}px` })
+  }
+
+  const overlay: Overlay = {
+    host,
+    open(info) {
+      const { title, lines } = cardText(info)
+      body.textContent = ''
+      const h = document.createElement('h2'); h.textContent = title; body.appendChild(h)
+      for (const line of lines) { const p = document.createElement('p'); p.textContent = line; body.appendChild(p) }
+      const link = document.createElement('a')
+      link.href = editorLink(options.root, info.location); link.textContent = 'Open this line in VS Code'
+      const p = document.createElement('p'); p.appendChild(link); body.appendChild(p)
+      const note = document.createElement('p'); note.className = 'muted'
+      note.textContent = 'Coming soon: what happens step by step, where the data goes, and what could break.'
+      body.appendChild(note)
+      card.style.display = 'block'
+    },
+    close() { card.style.display = 'none' },
+    destroy() {
+      window.removeEventListener('mousemove', onMove, true)
+      window.removeEventListener('click', onClick, true)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      host.remove()
+    },
+  }
+
+  const fromEvent = (e: Event) => {
+    const t = e.composedPath ? (e.composedPath()[0] as Element) : (e.target as Element)
+    if (!t || !(t instanceof Element) || host.contains(t) || t === host) return null
+    return inspect(t, attribute)
+  }
+  const onMove = (e: MouseEvent) => {
+    if (!e.altKey) return hide()
+    const info = fromEvent(e)
+    info ? highlight(info) : hide()
+  }
+  const onClick = (e: MouseEvent) => {
+    if (!e.altKey) return
+    const info = fromEvent(e)
+    if (!info) return
+    // Stop the app from reacting: Alt + click is for looking, not for doing.
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation()
+    hide(); overlay.open(info)
+  }
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') overlay.close() }
+  const onKeyUp = (e: KeyboardEvent) => { if (e.key === 'Alt') hide() }
+
+  shadow.querySelector('.close')!.addEventListener('click', () => overlay.close())
+  window.addEventListener('mousemove', onMove, true)
+  window.addEventListener('click', onClick, true)
+  window.addEventListener('keydown', onKey, true)
+  window.addEventListener('keyup', onKeyUp, true)
+
+  if (options.hint !== false && !safeGet('whats-this:hinted')) {
+    const hint = document.createElement('div'); hint.className = 'hint'
+    hint.textContent = 'WhatsThis is on: hold Alt (Option on Mac) and click anything to learn what it is'
+    shadow.appendChild(hint)
+    setTimeout(() => hint.remove(), 6000)
+    safeSet('whats-this:hinted', '1')
+  }
+  return overlay
+}
+
+function safeGet(k: string) { try { return localStorage.getItem(k) } catch { return null } }
+function safeSet(k: string, v: string) { try { localStorage.setItem(k, v) } catch { /* private mode */ } }

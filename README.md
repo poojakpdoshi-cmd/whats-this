@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 1 of 7. Right now the Vite plugin tags every element with its source file and line. The click overlay comes in milestone 2.
+> Status: milestone 2 of 7. Hold Alt and click anything to see what it is, where its code lives and which parts of your app it belongs to. Step-by-step explanations come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -21,17 +21,25 @@ export default defineConfig({
 })
 ```
 
-In dev, every HTML element gets an attribute like `data-wt-loc="src/components/Checkout.tsx:42:7"`. Production builds (`vite build`) are untouched.
+Start your app (`npm run dev`), then:
+
+- **Hold Alt** (Option on Mac) and move your mouse: each part of the page lights up with its name and file.
+- **Alt + click** it: a card says, in plain words, what it is, which file and line draw it, which parts of your app it sits inside, and what runs when you click it. Your app does not react to that click.
+- **Open this line in VS Code** jumps straight to the code. **Esc** closes the card.
+
+Options: `whatsThis({ overlay: false })` keeps only the tags, `whatsThis({ hint: false })` hides the first-time tip.
+
+Behind the scenes, in dev every HTML element gets an attribute like `data-wt-loc="src/components/Checkout.tsx:42:7"`. Production builds (`vite build`) are untouched.
 
 ## How it works
 
-The plugin runs before React's own plugin, parses each `.jsx`/`.tsx` file and adds the file, line and column to every host element (`div`, `button`, `form`, ...). Components such as `<Button>` are skipped because they may not pass unknown props to the DOM; the component chain is read from React in the browser instead. This works on React 18 and React 19 (React 19 removed the old `_debugSource` field that some tools relied on).
+The plugin runs before React's own plugin, parses each `.jsx`/`.tsx` file and adds the file, line and column to every host element (`div`, `button`, `form`, ...). Components such as `<Button>` are skipped because they may not pass unknown props to the DOM; the overlay reads which components drew an element from React itself, in the browser. This works on React 18 and React 19 (React 19 removed the old `_debugSource` field that some tools relied on).
 
 ## Develop
 
 ```sh
 npm install
-npm test           # unit tests, React 18 + 19 render tests, Vite dev and build tests
+npm test           # unit tests, overlay tests on React 18 + 19 (jsdom), Vite dev and build tests
 npm run dev:example
 ```
 
