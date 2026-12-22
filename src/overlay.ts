@@ -31,6 +31,7 @@ export interface ExplanationLike {
   couldBreak: string[]
   by: string
   sentFiles: string[]
+  files?: string[]
   note?: string
 }
 export interface ModelConfigLike { mode: string; sendsCode: boolean; label: string; provider: string | null }
@@ -185,6 +186,7 @@ const CSS = `
 .plain .summary { font-weight: 600; margin: 6px 0; }
 .plain h3 { font-size: 13px; margin: 10px 0 4px; }
 .plain ul { margin: 0 0 6px; padding-left: 20px; }
+.copy { font: inherit; font-size: 12px; padding: 2px 8px; margin: 2px 0; border-radius: 5px; border: 1px solid #d0d7de; background: #f6f8fa; color: #1f2328; cursor: pointer; }
 .hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 20px; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
 `
@@ -240,7 +242,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
           body: JSON.stringify({ loc: `${info.location.file}:${info.location.line}:${info.location.column}`, facts: { kind: info.kind, label: info.label, components: info.components } }),
         })
         if (!current()) return
-        renderExplanation(target, res.ok ? await res.json() : null)
+        renderExplanation(target, res.ok ? await res.json() : null, info)
       } catch { if (current()) target.textContent = '' }
     }
     const consentKey = `whats-this:consent:${cfg?.provider ?? ''}`
@@ -380,7 +382,7 @@ export function doAction(el: Element): void {
 }
 
 /** "In plain words", "Where the data goes" and "What could break". */
-export function renderExplanation(target: HTMLElement, ex: ExplanationLike | null): void {
+export function renderExplanation(target: HTMLElement, ex: ExplanationLike | null, info?: ClickInfo): void {
   target.textContent = ''
   if (!ex) return
   const summary = document.createElement('p'); summary.className = 'summary'; summary.textContent = ex.summary
@@ -390,15 +392,75 @@ export function renderExplanation(target: HTMLElement, ex: ExplanationLike | nul
     const p = document.createElement('p'); p.textContent = ex.dataGoesTo
     target.append(h, p)
   }
+  const files = ex.files?.length ? ex.files : info ? [info.location.file] : []
   if (ex.couldBreak.length) {
     const h = document.createElement('h3'); h.textContent = 'What could break:'
     const ul = document.createElement('ul')
-    for (const r of ex.couldBreak) { const li = document.createElement('li'); li.textContent = r; ul.appendChild(li) }
+    for (const r of ex.couldBreak) {
+      const li = document.createElement('li'); li.textContent = r + ' '
+      if (info) li.appendChild(copyButton('Copy a fix prompt', () => fixPrompt(info, files, r)))
+      ul.appendChild(li)
+    }
     target.append(h, ul)
+  }
+  if (info) {
+    const p = document.createElement('p')
+    p.appendChild(copyButton('Copy a question for your AI', () => askPrompt(info, files)))
+    target.appendChild(p)
   }
   const by = document.createElement('p'); by.className = 'muted'
   by.textContent = `Explained by ${ex.by}.` + (ex.sentFiles.length ? ` Sent: ${ex.sentFiles.map((f) => f.split('/').pop()).join(', ')}.` : '') + (ex.note ? ` ${ex.note}` : '')
   target.appendChild(by)
+}
+
+const whatYouClicked = (info: ClickInfo) =>
+  `${info.kind}${info.label ? ` that says "${info.label}"` : ''} (${info.location.file}, line ${info.location.line})`
+
+/** A ready-to-paste message for Cursor, Claude, Lovable, Bolt or any AI coding tool. */
+export function fixPrompt(info: ClickInfo, files: string[], risk: string): string {
+  return [
+    `In my app, there is ${whatYouClicked(info)}.`,
+    files.length > 1 ? `The code behind it is in: ${files.join(', ')}.` : '',
+    `Problem: ${risk}`,
+    'Please fix this with the smallest change that works, without changing anything else.',
+    'Then tell me in simple words what you changed and how I can check that it works.',
+  ].filter(Boolean).join('\n')
+}
+
+export function askPrompt(info: ClickInfo, files: string[]): string {
+  return [
+    `In my app, there is ${whatYouClicked(info)}.`,
+    files.length > 1 ? `The code behind it is in: ${files.join(', ')}.` : '',
+    'Please explain in simple words, for a beginner: what it does, what happens step by step when I use it, where the data goes, and what could go wrong.',
+    'Do not change any code yet.',
+  ].filter(Boolean).join('\n')
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    // Older browsers, or the page has no clipboard permission.
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'; area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
+    area.remove()
+    return ok
+  }
+}
+
+function copyButton(label: string, text: () => string): HTMLButtonElement {
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'copy'; b.textContent = label
+  b.addEventListener('click', async () => {
+    const ok = await copyText(text())
+    b.textContent = ok ? 'Copied. Paste it into your AI tool.' : "Couldn't copy. Try again."
+    setTimeout(() => { b.textContent = label }, 2500)
+  })
+  return b
 }
 
 export async function loadTrace(url: string, loc: SourceLocation): Promise<TraceLike | null> {

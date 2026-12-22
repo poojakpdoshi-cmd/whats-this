@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { tagJsx } from '../src/tag'
-import { inspect, describeKind, describeLabel, cardText, editorLink, mountOverlay } from '../src/overlay'
+import { inspect, describeKind, describeLabel, cardText, editorLink, mountOverlay, fixPrompt, askPrompt, renderExplanation } from '../src/overlay'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = false
 
@@ -180,6 +180,39 @@ describe('plain-words explanation in the card', () => {
     await vi.waitFor(() => expect(overlay.host.shadowRoot!.querySelector('.plain .summary')).not.toBeNull())
     overlay.destroy()
     vi.unstubAllGlobals()
+  })
+})
+
+describe('copy-ready prompts for your AI tool', () => {
+  const setup = () => {
+    document.body.innerHTML = '<button data-wt-loc="src/App.tsx:20:5">Pay now</button>'
+    return inspect(document.querySelector('button')!)!
+  }
+
+  it('writes a fix prompt that names the thing, the files and the problem', () => {
+    const info = setup()
+    expect(fixPrompt(info, ['src/App.tsx', 'src/api/orders.ts'], 'You can tap it twice.')).toBe([
+      'In my app, there is a button that says "Pay now" (src/App.tsx, line 20).',
+      'The code behind it is in: src/App.tsx, src/api/orders.ts.',
+      'Problem: You can tap it twice.',
+      'Please fix this with the smallest change that works, without changing anything else.',
+      'Then tell me in simple words what you changed and how I can check that it works.',
+    ].join('\n'))
+    expect(askPrompt(info, ['src/App.tsx'])).toContain('Do not change any code yet.')
+  })
+
+  it('copies the prompt when you press the button', async () => {
+    const info = setup()
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const box = document.createElement('div')
+    renderExplanation(box, { summary: 'Pays.', dataGoesTo: null, couldBreak: ['You can tap it twice.'], by: 'x', sentFiles: [], files: ['src/App.tsx', 'src/api/orders.ts'] }, info)
+    const [fix, ask] = [...box.querySelectorAll('button.copy')] as HTMLButtonElement[]
+    expect(fix.textContent).toBe('Copy a fix prompt')
+    expect(ask.textContent).toBe('Copy a question for your AI')
+    fix.click()
+    await vi.waitFor(() => expect(fix.textContent).toBe('Copied. Paste it into your AI tool.'))
+    expect((writeText.mock.calls[0] as any)[0]).toContain('Problem: You can tap it twice.')
   })
 })
 

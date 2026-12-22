@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 7, ready for a first release. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 8. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -72,6 +72,8 @@ WHATSTHIS_API_KEY=... WHATSTHIS_PROVIDER=openai WHATSTHIS_BASE_URL=https://openr
 ```
 
 Or in `vite.config.ts`: `whatsThis({ explain: { mode: 'local' } })`, `mode: 'off'`, or `{ provider: 'openai', model: '...' }`. Your key stays on your dev server and is never sent to the browser. Model names change often, so check your provider's list if a default stops working.
+
+Each risk has a **Copy a fix prompt** button. It copies a short message you can paste into Cursor, Claude, Lovable, Bolt or any AI coding tool, naming the thing you clicked, its files and the problem, and asking for the smallest fix and a plain-words summary. **Copy a question for your AI** does the same for "explain this to me".
 
 Even with no model, WhatsThis checks for: buttons that can be tapped twice while saving, server calls with no error handling, server answers that are never checked, and secret keys written in front-end code.
 

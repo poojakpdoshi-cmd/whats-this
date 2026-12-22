@@ -46,6 +46,8 @@ export interface Explanation {
   couldBreak: string[]
   by: string
   sentFiles: string[]
+  /** Every file the steps touch, for fix prompts. */
+  files: string[]
   note?: string
 }
 
@@ -189,6 +191,7 @@ export function factsOnly(facts: ElementFacts, trace: TraceResult | null, root: 
     couldBreak: trace ? riskChecks(root, trace) : [],
     by: 'WhatsThis, from your code (no AI model)',
     sentFiles: [],
+    files: trace?.files ?? [],
   }
 }
 
@@ -216,7 +219,7 @@ export function buildPrompt(facts: ElementFacts, trace: TraceResult | null, code
   ].filter(Boolean).join('\n\n')
 }
 
-export function parseModelReply(text: string): Omit<Explanation, 'by' | 'sentFiles'> | null {
+export function parseModelReply(text: string): Omit<Explanation, 'by' | 'sentFiles' | 'files'> | null {
   const match = /\{[\s\S]*\}/.exec(text)
   if (!match) return null
   try {
@@ -270,7 +273,7 @@ export async function explain(root: string, cfg: Resolved, facts: ElementFacts, 
   try {
     const reply = parseModelReply(await callModel(cfg, buildPrompt(facts, trace, code, live, base.couldBreak)))
     if (!reply) return { ...base, note: "The AI's answer couldn't be read, so this card shows what WhatsThis found by itself." }
-    return { ...reply, couldBreak: reply.couldBreak.length ? reply.couldBreak : base.couldBreak, by: cfg.label, sentFiles: cfg.sendsCode ? files : [] }
+    return { ...reply, couldBreak: reply.couldBreak.length ? reply.couldBreak : base.couldBreak, by: cfg.label, sentFiles: cfg.sendsCode ? files : [], files: base.files }
   } catch (err) {
     return { ...base, note: `The AI couldn't be reached (${err instanceof Error ? err.message : 'unknown error'}), so this card shows what WhatsThis found by itself.` }
   }
