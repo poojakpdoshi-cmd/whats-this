@@ -100,6 +100,30 @@ describe('Vite plugin', () => {
     }
   }, 30_000)
 
+  it('remembers clicks for coding agents, and reads keys from .env.local', async () => {
+    const { readClicks, clicksFile } = await import('../src/clicks')
+    const fsm = await import('node:fs')
+    fsm.rmSync(clicksFile(root), { force: true })
+    fsm.writeFileSync(`${root}/.env.local`, 'OPENAI_API_KEY=from-env-local-file\n')
+    const server = await createServer({ root, logLevel: 'silent', configFile: false, plugins: [whatsThis()], server: { port: 0, host: '127.0.0.1' }, optimizeDeps: { noDiscovery: true, include: [] } })
+    await server.listen()
+    try {
+      const base = server.resolvedUrls!.local[0].replace(/\/$/, '')
+      const h = { 'x-whats-this': '1', 'Content-Type': 'application/json' }
+      const cfg = await (await fetch(`${base}/__whatsthis/config`, { headers: h })).json()
+      expect(cfg).toMatchObject({ mode: 'key', provider: 'openai', sendsCode: true })
+      const body = JSON.stringify({ loc: 'src/App.tsx:20:5', facts: { kind: 'a button', label: 'Pay', components: ['App'] } })
+      expect((await fetch(`${base}/__whatsthis/click`, { method: 'POST', body })).status).toBe(403)
+      expect((await fetch(`${base}/__whatsthis/click`, { method: 'POST', headers: h, body })).status).toBe(204)
+      expect((await fetch(`${base}/__whatsthis/click`, { method: 'POST', headers: h, body: JSON.stringify({ loc: '../x.tsx:1:1' }) })).status).toBe(404)
+      expect(readClicks(root)[0]).toMatchObject({ loc: 'src/App.tsx:20:5', facts: { label: 'Pay' } })
+    } finally {
+      fsm.rmSync(`${root}/.env.local`, { force: true })
+      fsm.rmSync(clicksFile(root), { force: true })
+      await server.close()
+    }
+  }, 30_000)
+
   it('can turn the overlay off', async () => {
     const plugin: any = whatsThis({ overlay: false })
     expect(plugin.transformIndexHtml()).toBeUndefined()

@@ -21,6 +21,8 @@ export interface OverlayOptions {
   /** Dev-server endpoints for explanations. */
   configUrl?: string
   explainUrl?: string
+  /** Where clicks are remembered for coding agents. */
+  clickUrl?: string
 }
 
 export interface ExplanationLike {
@@ -215,6 +217,14 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   }
 
   let openCount = 0
+  const rememberClick = (info: ClickInfo, live: string[] = []) => {
+    if (!options.clickUrl) return
+    fetch(options.clickUrl, {
+      method: 'POST',
+      headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ loc: `${info.location.file}:${info.location.line}:${info.location.column}`, facts: { kind: info.kind, label: info.label, components: info.components }, live }),
+    }).catch(() => {})
+  }
   let config: Promise<ModelConfigLike | null> | null = null
   const getConfig = () => (config ??= fetch(options.configUrl!, { headers: { 'x-whats-this': '1' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null))
 
@@ -250,6 +260,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     host,
     open(info) {
       const opened = ++openCount
+      rememberClick(info)
       const { title, lines } = cardText(info)
       body.textContent = ''
       const h = document.createElement('h2'); h.textContent = title; body.appendChild(h)
@@ -281,7 +292,9 @@ export function mountOverlay(options: OverlayOptions): Overlay {
           }).then((rec) => {
             live.textContent = ''
             const h = document.createElement('h3'); h.textContent = 'What really happened:'; live.appendChild(h)
-            for (const line of summarize(rec)) { const p = document.createElement('p'); p.textContent = line; live.appendChild(p) }
+            const lines = summarize(rec)
+            for (const line of lines) { const p = document.createElement('p'); p.textContent = line; live.appendChild(p) }
+            rememberClick(info, lines)
             run.disabled = false; run.textContent = 'Do it again'
           })
         })

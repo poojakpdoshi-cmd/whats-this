@@ -1,9 +1,10 @@
-import type { Plugin } from 'vite'
+import { loadEnv, type Plugin } from 'vite'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tagJsx, DEFAULT_ATTRIBUTE } from './tag.js'
 import { traceElement } from './trace.js'
 import { explain, resolveModel, type ExplainOptions, type Resolved } from './explain.js'
+import { saveClick } from './clicks.js'
 
 export interface WhatsThisOptions {
   /** Attribute name written on each element. Default: data-wt-loc */
@@ -21,6 +22,7 @@ const RESOLVED_OVERLAY_ID = '\0whats-this-overlay'
 export const TRACE_PATH = '/__whatsthis/trace'
 export const CONFIG_PATH = '/__whatsthis/config'
 export const EXPLAIN_PATH = '/__whatsthis/explain'
+export const CLICK_PATH = '/__whatsthis/click'
 
 /** Path to overlay.ts when running from source, overlay.js when installed from npm. */
 function overlayModulePath(): string {
@@ -37,6 +39,8 @@ function overlayModulePath(): string {
  */
 export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
   let root = process.cwd()
+  // Keys in .env / .env.local are read here on the dev server, never sent to the browser.
+  let env: NodeJS.ProcessEnv = process.env
   const attribute = options.attribute ?? DEFAULT_ATTRIBUTE
   return {
     name: 'whats-this',
@@ -44,6 +48,7 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
     apply: 'serve',
     configResolved(config) {
       root = config.root
+      env = { ...loadEnv(config.mode, config.envDir || config.root, ''), ...process.env }
     },
     configureServer(server) {
       // Local-only endpoint the overlay calls to learn what runs behind a click.
@@ -67,7 +72,7 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
       let resolvedAt = 0
       const model = () => {
         // Look again now and then, so starting Ollama later just works.
-        if (!resolved || Date.now() - resolvedAt > 30_000) { resolved = resolveModel(options.explain); resolvedAt = Date.now() }
+        if (!resolved || Date.now() - resolvedAt > 30_000) { resolved = resolveModel(options.explain, env); resolvedAt = Date.now() }
         return resolved
       }
       server.middlewares.use(CONFIG_PATH, async (req, res) => {
@@ -75,6 +80,31 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
         const { mode, provider, model: name, sendsCode, label } = await model()
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify({ mode, provider, model: name, sendsCode, label }))
+      })
+      // Remembers the last clicks so your coding agent can ask about them (npx whats-this mcp).
+      server.middlewares.use(CLICK_PATH, (req, res) => {
+        if (req.method !== 'POST' || req.headers['x-whats-this'] !== '1') { req.resume(); return req.on('end', () => { res.statusCode = 403; res.end() }) }
+        let raw = ''
+        req.on('data', (c) => { raw += c; if (raw.length > 20_000) { raw = ''; req.destroy() } })
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(raw)
+            const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '')
+            const loc = str(body?.loc, 300)
+            if (!traceElement(root, loc)) { res.statusCode = 404; return res.end() }
+            saveClick(root, {
+              loc,
+              facts: {
+                kind: str(body?.facts?.kind, 60) || 'a part of the page',
+                label: str(body?.facts?.label, 80),
+                components: Array.isArray(body?.facts?.components) ? body.facts.components.slice(0, 12).map((c: unknown) => str(c, 60)) : [],
+              },
+              live: Array.isArray(body?.live) ? body.live.slice(0, 12).map((l: unknown) => str(l, 200)) : [],
+              at: new Date().toISOString(),
+            })
+            res.statusCode = 204; res.end()
+          } catch { res.statusCode = 400; res.end() }
+        })
       })
       server.middlewares.use(EXPLAIN_PATH, (req, res) => {
         const send = (status: number, body: unknown) => {
@@ -106,7 +136,7 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
     },
     load(id) {
       if (id !== RESOLVED_OVERLAY_ID) return
-      const settings = JSON.stringify({ root, attribute, hint: options.hint !== false, traceUrl: TRACE_PATH, configUrl: CONFIG_PATH, explainUrl: EXPLAIN_PATH })
+      const settings = JSON.stringify({ root, attribute, hint: options.hint !== false, traceUrl: TRACE_PATH, configUrl: CONFIG_PATH, explainUrl: EXPLAIN_PATH, clickUrl: CLICK_PATH })
       return `import { mountOverlay } from ${JSON.stringify('/@fs/' + overlayModulePath().replace(/^\//, ''))}\nmountOverlay(${settings})\n`
     },
     transformIndexHtml() {

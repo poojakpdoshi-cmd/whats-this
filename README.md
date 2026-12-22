@@ -2,9 +2,19 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 5 of 7. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 6. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
+
+The easy way, from your project's main folder:
+
+```sh
+npx whats-this init
+```
+
+It adds WhatsThis to your `vite.config`, asks how you'd like things explained, and can connect Claude Code and Cursor. Then run `npm install` and `npm run dev`.
+
+Or by hand:
 
 ```sh
 npm i -D whats-this
@@ -53,7 +63,7 @@ At the top of the card WhatsThis says what the thing is for, where the data goes
 | **Local model with [Ollama](https://ollama.com)** | Free | Nothing. Install Ollama, run `ollama pull qwen2.5-coder:7b`, and WhatsThis finds it. Needs about 8 GB of memory and can take 10 to 20 seconds. |
 | **Your own API key** | Your provider's normal price, about a cent per explanation | Only the functions behind the click, with passwords and keys hidden first. The card asks before the first send. |
 
-Set a key in a `.env.local` file that Vite already keeps out of the browser, or in your shell:
+Set a key in a `.env.local` file (WhatsThis reads it on your dev server only; it never reaches the browser, and `init` makes sure git ignores it), or in your shell:
 
 ```sh
 ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY=...
@@ -64,6 +74,16 @@ WHATSTHIS_API_KEY=... WHATSTHIS_PROVIDER=openai WHATSTHIS_BASE_URL=https://openr
 Or in `vite.config.ts`: `whatsThis({ explain: { mode: 'local' } })`, `mode: 'off'`, or `{ provider: 'openai', model: '...' }`. Your key stays on your dev server and is never sent to the browser. Model names change often, so check your provider's list if a default stops working.
 
 Even with no model, WhatsThis checks for: buttons that can be tapped twice while saving, server calls with no error handling, server answers that are never checked, and secret keys written in front-end code.
+
+## Ask your coding agent (Claude Code, Cursor)
+
+If you already use Claude Code or Cursor, they can explain what you click, at no extra cost. `npx whats-this init` sets this up (it writes `.mcp.json` and `.cursor/mcp.json`), or add this yourself:
+
+```json
+{ "mcpServers": { "whats-this": { "command": "npx", "args": ["whats-this", "mcp"] } } }
+```
+
+Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets three tools: `whatsthis_last_click`, `whatsthis_recent_clicks` and `whatsthis_explain`. WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only, no code).
 
 ## How the steps are found
 
