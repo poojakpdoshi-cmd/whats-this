@@ -124,6 +124,19 @@ describe('Vite plugin', () => {
     }
   }, 30_000)
 
+  it('the demo app has a pretend server that saves orders', async () => {
+    const server = await createServer({ root, configFile: `${root}/vite.config.ts`, logLevel: 'silent', server: { port: 0, host: '127.0.0.1' }, optimizeDeps: { noDiscovery: true, include: [] } })
+    await server.listen()
+    try {
+      const base = server.resolvedUrls!.local[0].replace(/\/$/, '')
+      const res = await fetch(`${base}/api/orders`, { method: 'POST', body: '{"total":140}' })
+      expect(res.status).toBe(201)
+      expect(await res.json()).toEqual({ id: 'order-1', orders: 1 })
+    } finally {
+      await server.close()
+    }
+  }, 30_000)
+
   it('can turn the overlay off', async () => {
     const plugin: any = whatsThis({ overlay: false })
     expect(plugin.transformIndexHtml()).toBeUndefined()

@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 6. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 7, ready for a first release. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -97,6 +97,16 @@ Behind the scenes, in dev every HTML element gets an attribute like `data-wt-loc
 ## How it works
 
 The plugin runs before React's own plugin, parses each `.jsx`/`.tsx` file and adds the file, line and column to every host element (`div`, `button`, `form`, ...). Components such as `<Button>` are skipped because they may not pass unknown props to the DOM; the overlay reads which components drew an element from React itself, in the browser. This works on React 18 and React 19 (React 19 removed the old `_debugSource` field that some tools relied on).
+
+## Try the demo
+
+```sh
+git clone <this repo> && cd whats-this
+npm install
+npm run dev:example
+```
+
+Open the page, hold Alt and click **Pay now**. Press **Do it for real and watch**: the demo's pretend server answers "saved (201)". Tap Pay twice quickly and the order count goes up by two: that's the bug the card warned about.
 
 ## Develop
 
