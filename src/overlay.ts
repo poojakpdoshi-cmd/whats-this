@@ -232,6 +232,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   }
 
   let openCount = 0
+  let lastFocus: HTMLElement | null = null
   const rememberClick = (info: ClickInfo, live: string[] = []) => {
     if (!options.clickUrl) return
     fetch(options.clickUrl, {
@@ -317,6 +318,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         body.appendChild(live)
       }
       card.style.display = 'block'
+      lastFocus = document.activeElement as HTMLElement | null
+      card.setAttribute('tabindex', '-1'); card.focus?.()
       if (options.traceUrl) {
         steps.textContent = 'Reading the code behind it...'
         loadTrace(options.traceUrl, info.location)
@@ -329,7 +332,11 @@ export function mountOverlay(options: OverlayOptions): Overlay {
           .catch(() => { if (opened === openCount) steps.textContent = '' })
       }
     },
-    close() { card.style.display = 'none'; tourBox.style.display = 'none' },
+    close() {
+      const wasOpen = card.style.display === 'block'
+      card.style.display = 'none'; tourBox.style.display = 'none'
+      if (wasOpen && lastFocus && document.contains(lastFocus)) lastFocus.focus?.()
+    },
     async tour() {
       const items = interactiveParts(document, attribute)
       tourBody.textContent = ''

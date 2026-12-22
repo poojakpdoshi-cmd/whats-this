@@ -248,6 +248,22 @@ describe('page tour (Alt + Shift + W)', () => {
   })
 })
 
+describe('keyboard and screen readers', () => {
+  it('moves focus into the card and back when it closes', () => {
+    document.body.innerHTML = '<button data-wt-loc="src/App.tsx:20:5">Pay now</button>'
+    const button = document.querySelector('button')!
+    button.focus()
+    const overlay = mountOverlay({ root: '/proj', hint: false })
+    overlay.open(inspect(button)!)
+    const card = overlay.host.shadowRoot!.querySelector('.card') as HTMLElement
+    expect(card.getAttribute('role')).toBe('dialog')
+    expect(overlay.host.shadowRoot!.activeElement).toBe(card)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(document.activeElement).toBe(button)
+    overlay.destroy()
+  })
+})
+
 describe('plain words', () => {
   it('names common elements the way a beginner would', () => {
     const el = (html: string) => { document.body.innerHTML = html; return document.body.firstElementChild! }

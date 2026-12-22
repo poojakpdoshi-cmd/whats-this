@@ -44,12 +44,23 @@ interface FileInfo {
   sf: ts.SourceFile
 }
 
+const MAX_FILE_BYTES = 1_000_000
+const cache = new Map<string, { mtimeMs: number; info: FileInfo }>()
+
 function readSource(root: string, abs: string): FileInfo | null {
   try {
+    const stat = fs.statSync(abs)
+    // Very large files are usually generated or bundled code, not something to explain.
+    if (stat.size > MAX_FILE_BYTES) return null
+    const hit = cache.get(abs)
+    if (hit && hit.mtimeMs === stat.mtimeMs) return hit.info
     const code = fs.readFileSync(abs, 'utf8')
     const kind = abs.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     const sf = ts.createSourceFile(abs, code, ts.ScriptTarget.Latest, true, abs.endsWith('.js') ? ts.ScriptKind.JSX : kind)
-    return { abs, sf, rel: path.relative(root, abs).split(path.sep).join('/') }
+    const info = { abs, sf, rel: path.relative(root, abs).split(path.sep).join('/') }
+    cache.set(abs, { mtimeMs: stat.mtimeMs, info })
+    if (cache.size > 200) cache.delete(cache.keys().next().value!)
+    return info
   } catch {
     return null
   }

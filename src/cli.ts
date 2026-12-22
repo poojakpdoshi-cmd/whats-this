@@ -10,6 +10,7 @@ const HELP = `WhatsThis: click anything in your app and learn the code behind it
       --yes               Use the defaults, ask nothing
       --mcp               Also connect Claude Code and Cursor
       --explain=off|local|key|auto
+  npx whats-this doctor   Check the setup and say what to fix
   npx whats-this mcp      Start the MCP server (your coding agent runs this)
 `
 
@@ -36,6 +37,12 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const { runMcp } = await import('./mcp.js')
     await runMcp(process.cwd())
     return 0
+  }
+  if (command === 'doctor') {
+    const { doctor, formatChecks } = await import('./doctor.js')
+    const checks = await doctor(process.cwd())
+    console.log(formatChecks(checks))
+    return checks.some((c) => c.status === 'bad') ? 1 : 0
   }
   if (command !== 'init') {
     console.log(HELP)

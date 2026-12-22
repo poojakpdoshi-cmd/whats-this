@@ -112,3 +112,16 @@ describe('tourLine', () => {
     expect(tourLine(root, '../x.tsx:1:1')).toBeNull()
   })
 })
+
+describe('reliability', () => {
+  it('re-reads a file after it changes, and skips very large files', () => {
+    write('src/Live.tsx', "export const L = () => <button onClick={() => alert('hi')}>Hi</button>")
+    expect(traceElement(root, 'src/Live.tsx:1:24')!.handlers[0].steps.map((s) => s.kind)).toEqual(['run', 'popup'])
+    write('src/Live.tsx', "export const L = () => <button onClick={() => localStorage.setItem('k', 'v')}>Hi</button>")
+    const later = new Date(Date.now() + 5000)
+    fs.utimesSync(path.join(root, 'src/Live.tsx'), later, later)
+    expect(traceElement(root, 'src/Live.tsx:1:24')!.handlers[0].steps.map((s) => s.kind)).toEqual(['run', 'storage'])
+    write('src/Huge.tsx', 'export const H = () => <button>Hi</button>\n' + '// filler\n'.repeat(120_000))
+    expect(traceElement(root, 'src/Huge.tsx:1:24')).toBeNull()
+  })
+})

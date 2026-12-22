@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 9. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 10, ready for a first release. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -13,6 +13,8 @@ npx whats-this init
 ```
 
 It adds WhatsThis to your `vite.config`, asks how you'd like things explained, and can connect Claude Code and Cursor. Then run `npm install` and `npm run dev`.
+
+If something doesn't work, `npx whats-this doctor` checks your setup and says, in plain words, what to fix (for example: the plugin isn't in `vite.config`, React is too old, no AI model was found, or your API key file isn't ignored by git).
 
 Or by hand:
 

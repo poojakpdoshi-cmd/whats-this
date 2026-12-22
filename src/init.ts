@@ -124,6 +124,6 @@ export function init(opts: InitOptions): InitResult {
   }
   if (opts.explain === 'local') messages.push('Install Ollama from ollama.com, then run: ollama pull qwen2.5-coder:7b')
 
-  messages.push('Start your app with npm run dev, hold Alt (Option on Mac) and click anything.')
+  messages.push('Start your app with npm run dev, hold Alt (Option on Mac) and click anything. If something seems off, run: npx whats-this doctor')
   return { ok: true, messages, changed }
 }
