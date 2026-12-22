@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 3 of 7. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 4 of 7. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -34,7 +34,16 @@ For the demo Pay button, the card says:
 > 3. It calls createOrder from api/orders.ts, line 3.
 >    ↳ That sends data to a server: POST /api/orders
 
-WhatsThis reads your code to find these steps. It spots server calls (`fetch`, axios), Supabase tables, browser storage, page changes, screen updates (`useState`) and functions from your other files. Nothing is sent anywhere: the steps come from your own dev server.
+Press **Do it for real and watch** in the card and WhatsThis really clicks it, then tells you what actually happened in the next few seconds:
+
+> **What really happened:**
+> Your app talked to a server once:
+> • POST /api/orders: the server said it was saved (201), in 120 ms.
+> The screen changed in one place: a button (App.tsx, line 20).
+
+It catches server calls (`fetch` and `XMLHttpRequest`, so axios too), which parts of the screen changed, page address changes and errors, with plain words for server answers like 401 ("said you need to log in") or 500 ("had an error on its side"). It never reads what was sent or received, and it hides the values in addresses (`/api/orders?id=…`). This is a real click, so it may save data or call your server, and the card says so.
+
+WhatsThis reads your code to find the steps. It spots server calls (`fetch`, axios), Supabase tables, browser storage, page changes, screen updates (`useState`) and functions from your other files. Nothing is sent anywhere: the steps come from your own dev server.
 - **Open this line in VS Code** jumps straight to the code. **Esc** closes the card.
 
 Options: `whatsThis({ overlay: false })` keeps only the tags, `whatsThis({ hint: false })` hides the first-time tip.

@@ -5,6 +5,7 @@
  * where its code lives, and which parts of the app it belongs to.
  */
 import { parseLoc, type SourceLocation } from './loc.js'
+import { record, summarize } from './recorder.js'
 
 export interface OverlayOptions {
   /** Absolute project root, used for "Open in editor" links. */
@@ -15,6 +16,8 @@ export interface OverlayOptions {
   hint?: boolean
   /** Dev-server endpoint that traces what runs behind a click. */
   traceUrl?: string
+  /** How long "Do it for real" watches, in ms. Default 2500. */
+  watchMs?: number
 }
 
 export interface TraceStepLike { text: string; depth: number }
@@ -161,6 +164,9 @@ const CSS = `
 .steps li { margin: 2px 0; }
 .steps li.inner { list-style: none; margin-left: -4px; color: #59636e; }
 .steps li.inner::before { content: "↳ "; }
+.run { margin-top: 8px; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid #2f6feb; background: #2f6feb; color: #fff; cursor: pointer; }
+.run:disabled { opacity: .6; cursor: default; }
+.live h3 { font-size: 13px; margin: 10px 0 4px; }
 .hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 20px; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
 `
@@ -208,6 +214,28 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       link.href = editorLink(options.root, info.location); link.textContent = 'Open this line in VS Code'
       const p = document.createElement('p'); p.appendChild(link); body.appendChild(p)
       const steps = document.createElement('div'); steps.className = 'steps'; body.appendChild(steps)
+      if (canRunForReal(info)) {
+        const live = document.createElement('div'); live.className = 'live'
+        const run = document.createElement('button'); run.className = 'run'; run.type = 'button'
+        run.textContent = 'Do it for real and watch'
+        const warn = document.createElement('p'); warn.className = 'muted'
+        warn.textContent = 'This works like a normal click, so it may save data or call your server.'
+        run.addEventListener('click', () => {
+          run.disabled = true; run.textContent = 'Watching...'
+          record(() => doAction(info.element), {
+            attribute, windowMs: options.watchMs, ignore: host,
+            ignorePrefix: options.traceUrl ? options.traceUrl.split('/').slice(0, 2).join('/') : undefined,
+            describe: describeKind,
+          }).then((rec) => {
+            live.textContent = ''
+            const h = document.createElement('h3'); h.textContent = 'What really happened:'; live.appendChild(h)
+            for (const line of summarize(rec)) { const p = document.createElement('p'); p.textContent = line; live.appendChild(p) }
+            run.disabled = false; run.textContent = 'Do it again'
+          })
+        })
+        live.append(run, warn)
+        body.appendChild(live)
+      }
       const note = document.createElement('p'); note.className = 'muted'
       note.textContent = 'Coming soon: a plain-words summary and what could break.'
       body.appendChild(note)
@@ -270,6 +298,24 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     safeSet('whats-this:hinted', '1')
   }
   return overlay
+}
+
+/** Only offer "Do it for real" when the element reacts to something. */
+export function canRunForReal(info: ClickInfo): boolean {
+  const tag = info.element.tagName.toLowerCase()
+  return info.actions.length > 0 || tag === 'button' || tag === 'a' || tag === 'form'
+}
+
+/** The real action: submit a form, focus a field, click anything else. */
+export function doAction(el: Element): void {
+  if (el instanceof HTMLFormElement) {
+    if (typeof el.requestSubmit === 'function') el.requestSubmit()
+    else el.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+    el.focus()
+  } else if (el instanceof HTMLElement) {
+    el.click()
+  }
 }
 
 export async function loadTrace(url: string, loc: SourceLocation): Promise<TraceLike | null> {
