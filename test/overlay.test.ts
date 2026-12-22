@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { tagJsx } from '../src/tag'
-import { inspect, describeKind, describeLabel, cardText, editorLink, mountOverlay, fixPrompt, askPrompt, renderExplanation } from '../src/overlay'
+import { inspect, describeKind, describeLabel, cardText, editorLink, mountOverlay, fixPrompt, askPrompt, renderExplanation, interactiveParts } from '../src/overlay'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = false
 
@@ -213,6 +213,38 @@ describe('copy-ready prompts for your AI tool', () => {
     fix.click()
     await vi.waitFor(() => expect(fix.textContent).toBe('Copied. Paste it into your AI tool.'))
     expect((writeText.mock.calls[0] as any)[0]).toContain('Problem: You can tap it twice.')
+  })
+})
+
+describe('page tour (Alt + Shift + W)', () => {
+  it('lists each usable part once, skipping hidden ones and plain text', () => {
+    document.body.innerHTML = [
+      '<button data-wt-loc="src/App.tsx:20:5">Pay now</button>',
+      '<ul><li><a href="/a" data-wt-loc="src/List.tsx:4:9">One</a></li><li><a href="/b" data-wt-loc="src/List.tsx:4:9">Two</a></li></ul>',
+      '<p data-wt-loc="src/App.tsx:30:7">Just text</p>',
+      '<div hidden><button data-wt-loc="src/Modal.tsx:3:3">Secret</button></div>',
+      '<input data-wt-loc="src/Form.tsx:8:5" placeholder="Email">',
+    ].join('')
+    expect(interactiveParts(document).map((i) => `${i.kind} ${i.label}`)).toEqual(['a button Pay now', 'a link One', 'a text box Email'])
+  })
+
+  it('opens from the keyboard, fills in what each part does, and opens its card', async () => {
+    document.body.innerHTML = '<button data-wt-loc="src/App.tsx:20:5">Pay now</button><input data-wt-loc="src/Form.tsx:8:5" placeholder="Email">'
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ lines: {
+      'src/App.tsx:20:5': 'When you click it, it sends data to a server: POST /api/orders',
+    } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const overlay = mountOverlay({ root: '/proj', hint: false, tourUrl: '/__whatsthis/tour' })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'W', code: 'KeyW', altKey: true, shiftKey: true }))
+    const shadow = overlay.host.shadowRoot!
+    await vi.waitFor(() => expect(shadow.querySelector('.tour-line')!.textContent).toBe('When you click it, it sends data to a server: POST /api/orders'))
+    expect(shadow.querySelector('.tour h2')!.textContent).toBe('This page has 2 things you can use')
+    expect(JSON.parse((fetchMock.mock.calls[0] as any)[1].body)).toEqual({ locs: ['src/App.tsx:20:5', 'src/Form.tsx:8:5'] })
+    ;(shadow.querySelector('.tour-item') as HTMLButtonElement).click()
+    expect((shadow.querySelector('.tour') as HTMLElement).style.display).toBe('none')
+    expect(shadow.querySelector('.card h2')!.textContent).toBe('This is a button that says "Pay now"')
+    overlay.destroy()
+    vi.unstubAllGlobals()
   })
 })
 

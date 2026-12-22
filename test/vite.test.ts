@@ -137,6 +137,21 @@ describe('Vite plugin', () => {
     }
   }, 30_000)
 
+  it('answers the page tour for many parts at once', async () => {
+    const server = await createServer({ root, configFile: `${root}/vite.config.ts`, logLevel: 'silent', server: { port: 0, host: '127.0.0.1' }, optimizeDeps: { noDiscovery: true, include: [] } })
+    await server.listen()
+    try {
+      const base = server.resolvedUrls!.local[0].replace(/\/$/, '')
+      const res = await fetch(`${base}/__whatsthis/tour`, { method: 'POST', headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ locs: ['src/App.tsx:20:5', 'src/App.tsx:31:9', '../../etc/passwd:1:1'] }) })
+      expect(await res.json()).toEqual({ lines: {
+        'src/App.tsx:20:5': 'When you click it, it sends data to a server: POST /api/orders',
+        'src/App.tsx:31:9': 'Nothing runs when you use it.',
+      } })
+    } finally {
+      await server.close()
+    }
+  }, 30_000)
+
   it('can turn the overlay off', async () => {
     const plugin: any = whatsThis({ overlay: false })
     expect(plugin.transformIndexHtml()).toBeUndefined()

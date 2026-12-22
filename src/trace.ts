@@ -310,3 +310,16 @@ export function traceElement(root: string, loc: string): TraceResult | null {
   }
   return { file: file.rel, line: parsed.line, handlers, files: [...ctx.files] }
 }
+
+/** One short line per element for the page tour: the most telling thing it does. */
+export function tourLine(root: string, loc: string): string | null {
+  const t = traceElement(root, loc)
+  if (!t) return null
+  if (!t.handlers.length) return 'Nothing runs when you use it.'
+  const steps = t.handlers.flatMap((h) => h.steps)
+  const pick = steps.find((s) => ['network', 'database', 'navigate', 'storage'].includes(s.kind))
+    ?? steps.find((s) => s.kind === 'state' || s.kind === 'prop' || s.kind === 'call' || s.kind === 'popup')
+    ?? steps[0]
+  const text = pick.text.replace(/^(It|That) /, '')
+  return `${t.handlers[0].event}, it ${text.charAt(0).toLowerCase()}${text.slice(1)}`.replace(/it your app runs/, 'your app runs')
+}

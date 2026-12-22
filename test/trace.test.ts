@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { traceElement, safeProjectPath } from '../src/trace'
+import { traceElement, safeProjectPath, tourLine } from '../src/trace'
 
 const example = fileURLToPath(new URL('../example', import.meta.url))
 let root = ''
@@ -100,5 +100,15 @@ describe('traceElement', () => {
     expect(safeProjectPath(root, '.env')).toBeNull()
     expect(traceElement(root, '../secret.tsx:1:1')).toBeNull()
     expect(traceElement(root, 'nope')).toBeNull()
+  })
+})
+
+describe('tourLine', () => {
+  it('picks the most telling thing each part does', () => {
+    expect(tourLine(example, 'src/App.tsx:20:5')).toBe('When you click it, it sends data to a server: POST /api/orders')
+    expect(tourLine(root, 'src/Notes.tsx:15:5')).toBe('When you submit it, it adds a new row to the "notes" table in your database.')
+    expect(tourLine(root, 'src/Notes.tsx:16:7')).toBe('When you change it, it updates what you see on screen by changing "text".')
+    expect(tourLine(root, 'src/Notes.tsx:18:7')).toBe('Nothing runs when you use it.')
+    expect(tourLine(root, '../x.tsx:1:1')).toBeNull()
   })
 })

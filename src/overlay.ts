@@ -23,6 +23,8 @@ export interface OverlayOptions {
   explainUrl?: string
   /** Where clicks are remembered for coding agents. */
   clickUrl?: string
+  /** Dev-server endpoint for the page tour. */
+  tourUrl?: string
 }
 
 export interface ExplanationLike {
@@ -187,6 +189,12 @@ const CSS = `
 .plain h3 { font-size: 13px; margin: 10px 0 4px; }
 .plain ul { margin: 0 0 6px; padding-left: 20px; }
 .copy { font: inherit; font-size: 12px; padding: 2px 8px; margin: 2px 0; border-radius: 5px; border: 1px solid #d0d7de; background: #f6f8fa; color: #1f2328; cursor: pointer; }
+.tour { position: fixed; left: 16px; top: 16px; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; z-index: 2147483647; font: 14px/1.5 system-ui, sans-serif; color: #1f2328; background: #fff; border: 1px solid #d0d7de; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 14px 16px; display: none; }
+.tour h2 { font-size: 15px; margin: 0 28px 8px 0; }
+.tour ol { margin: 0; padding-left: 20px; }
+.tour li { margin: 0 0 8px; }
+.tour-item { font: inherit; font-weight: 600; background: none; border: 0; padding: 0; color: #2f6feb; cursor: pointer; text-align: left; }
+.tour-line { color: #59636e; font-size: 13px; }
 .hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 20px; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
 `
@@ -195,6 +203,8 @@ export interface Overlay {
   host: HTMLElement
   open(info: ClickInfo): void
   close(): void
+  /** Lists what every interactive part of the page does (Alt + Shift + W). */
+  tour(): Promise<void>
   destroy(): void
 }
 
@@ -203,12 +213,15 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   const host = document.createElement('whats-this-overlay')
   const shadow = host.attachShadow({ mode: 'open' })
   shadow.innerHTML = `<style>${CSS}</style><div class="box"></div><div class="tag"></div>
+    <div class="tour" role="dialog" aria-label="WhatsThis page tour"><button class="close tour-close" aria-label="Close">×</button><div class="tour-body"></div></div>
     <div class="card" role="dialog" aria-label="WhatsThis"><button class="close" aria-label="Close">×</button><div class="body"></div></div>`
   document.documentElement.appendChild(host)
   const box = shadow.querySelector('.box') as HTMLElement
   const tag = shadow.querySelector('.tag') as HTMLElement
   const card = shadow.querySelector('.card') as HTMLElement
   const body = shadow.querySelector('.body') as HTMLElement
+  const tourBox = shadow.querySelector('.tour') as HTMLElement
+  const tourBody = shadow.querySelector('.tour-body') as HTMLElement
 
   const hide = () => { box.style.display = 'none'; tag.style.display = 'none' }
   const highlight = (info: ClickInfo) => {
@@ -316,7 +329,38 @@ export function mountOverlay(options: OverlayOptions): Overlay {
           .catch(() => { if (opened === openCount) steps.textContent = '' })
       }
     },
-    close() { card.style.display = 'none' },
+    close() { card.style.display = 'none'; tourBox.style.display = 'none' },
+    async tour() {
+      const items = interactiveParts(document, attribute)
+      tourBody.textContent = ''
+      const h = document.createElement('h2')
+      h.textContent = items.length ? `This page has ${items.length} thing${items.length === 1 ? '' : 's'} you can use` : 'Nothing on this page reacts to clicks or typing'
+      tourBody.appendChild(h)
+      const list = document.createElement('ol'); tourBody.appendChild(list)
+      const rows = new Map<string, HTMLElement>()
+      for (const info of items) {
+        const li = document.createElement('li')
+        const name = document.createElement('button'); name.type = 'button'; name.className = 'tour-item'
+        name.textContent = info.label ? `${info.kind}: "${info.label}"` : info.kind
+        name.addEventListener('click', () => { tourBox.style.display = 'none'; info.element.scrollIntoView?.({ block: 'center' }); overlay.open(info) })
+        name.addEventListener('mouseenter', () => highlight(info))
+        name.addEventListener('mouseleave', hide)
+        const what = document.createElement('div'); what.className = 'tour-line'
+        what.textContent = info.actions.length ? `When ${info.actions[0].event}, your app runs ${info.actions[0].handler}.` : ''
+        li.append(name, what); list.appendChild(li)
+        rows.set(locKey(info.location), what)
+      }
+      tourBox.style.display = 'block'
+      if (!options.tourUrl || !items.length) return
+      try {
+        const res = await fetch(options.tourUrl, {
+          method: 'POST', headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ locs: [...rows.keys()] }),
+        })
+        const { lines } = res.ok ? await res.json() : { lines: {} }
+        for (const [loc, line] of Object.entries(lines as Record<string, string>)) { const row = rows.get(loc); if (row) row.textContent = line }
+      } catch { /* keep the short lines */ }
+    },
     destroy() {
       window.removeEventListener('mousemove', onMove, true)
       window.removeEventListener('click', onClick, true)
@@ -344,10 +388,14 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation()
     hide(); overlay.open(info)
   }
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') overlay.close() }
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') overlay.close()
+    if (e.altKey && e.shiftKey && e.code === 'KeyW') { e.preventDefault(); overlay.tour() }
+  }
   const onKeyUp = (e: KeyboardEvent) => { if (e.key === 'Alt') hide() }
 
-  shadow.querySelector('.close')!.addEventListener('click', () => overlay.close())
+  shadow.querySelector('.card .close')!.addEventListener('click', () => overlay.close())
+  shadow.querySelector('.tour-close')!.addEventListener('click', () => { tourBox.style.display = 'none' })
   window.addEventListener('mousemove', onMove, true)
   window.addEventListener('click', onClick, true)
   window.addEventListener('keydown', onKey, true)
@@ -355,12 +403,33 @@ export function mountOverlay(options: OverlayOptions): Overlay {
 
   if (options.hint !== false && !safeGet('whats-this:hinted')) {
     const hint = document.createElement('div'); hint.className = 'hint'
-    hint.textContent = 'WhatsThis is on: hold Alt (Option on Mac) and click anything to learn what it is'
+    hint.textContent = 'WhatsThis is on: hold Alt (Option on Mac) and click anything to learn what it is. Alt + Shift + W lists everything on the page.'
     shadow.appendChild(hint)
     setTimeout(() => hint.remove(), 6000)
     safeSet('whats-this:hinted', '1')
   }
   return overlay
+}
+
+const locKey = (l: SourceLocation) => `${l.file}:${l.line}:${l.column}`
+
+/** Everything on the page that reacts to clicks or typing, once each, in page order (at most 40). */
+export function interactiveParts(doc: Document, attribute = 'data-wt-loc'): ClickInfo[] {
+  const seen = new Set<string>()
+  const out: ClickInfo[] = []
+  for (const el of doc.querySelectorAll(`[${attribute}]`)) {
+    if (el.closest('[hidden], [aria-hidden="true"]') || el.closest('whats-this-overlay')) continue
+    const info = inspect(el, attribute)
+    if (!info || info.element !== el) continue
+    const tag = el.tagName.toLowerCase()
+    const usable = info.actions.length > 0 || ['button', 'a', 'form', 'input', 'select', 'textarea'].includes(tag)
+    // The same line of code can draw many items (a list): show it once.
+    if (!usable || seen.has(locKey(info.location))) continue
+    seen.add(locKey(info.location))
+    out.push(info)
+    if (out.length >= 40) break
+  }
+  return out
 }
 
 /** Only offer "Do it for real" when the element reacts to something. */
