@@ -15,8 +15,8 @@ describe('Vite plugin', () => {
     const server = await createServer({ root, configFile: `${root}/vite.config.ts`, logLevel: 'silent', server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true, include: [] } })
     try {
       const out = await server.transformRequest('/src/App.tsx')
-      expect(out?.code).toContain('"data-wt-loc": "src/App.tsx:19:5"')
-      expect(out?.code).toContain('"data-wt-loc": "src/App.tsx:29:7"')
+      expect(out?.code).toContain('"data-wt-loc": "src/App.tsx:20:5"')
+      expect(out?.code).toContain('"data-wt-loc": "src/App.tsx:30:7"')
     } finally {
       await server.close()
     }
@@ -33,6 +33,24 @@ describe('Vite plugin', () => {
       const overlayPath = /from ["']([^"']+overlay\.ts)["']/.exec(entry!.code)![1]
       const overlay = await server.transformRequest(overlayPath)
       expect(overlay?.code).toContain('whats-this-overlay')
+    } finally {
+      await server.close()
+    }
+  }, 30_000)
+
+  it('answers trace requests from the overlay only', async () => {
+    const server = await createServer({ root, configFile: `${root}/vite.config.ts`, logLevel: 'silent', server: { port: 0, host: '127.0.0.1' }, optimizeDeps: { noDiscovery: true, include: [] } })
+    await server.listen()
+    try {
+      const base = server.resolvedUrls!.local[0].replace(/\/$/, '')
+      const url = (loc: string) => `${base}/__whatsthis/trace?loc=${encodeURIComponent(loc)}`
+      expect((await fetch(url('src/App.tsx:20:5'))).status).toBe(403)
+      const ok = await fetch(url('src/App.tsx:20:5'), { headers: { 'x-whats-this': '1' } })
+      expect(ok.status).toBe(200)
+      const body = await ok.json()
+      expect(body.files).toEqual(['src/App.tsx', 'src/api/orders.ts'])
+      expect(body.handlers[0].steps.at(-1).text).toBe('That sends data to a server: POST /api/orders')
+      expect((await fetch(url('../../etc/passwd:1:1'), { headers: { 'x-whats-this': '1' } })).status).toBe(404)
     } finally {
       await server.close()
     }

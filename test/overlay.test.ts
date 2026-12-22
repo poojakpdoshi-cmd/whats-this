@@ -92,6 +92,45 @@ for (const [name, from] of [
   })
 }
 
+describe('steps from the code', () => {
+  it('shows what runs, step by step, once the trace arrives', async () => {
+    document.body.innerHTML = '<button data-wt-loc="src/App.tsx:20:5">Pay now</button>'
+    const trace = {
+      handlers: [{ event: 'When you click it', steps: [
+        { text: 'Your app runs pay (App.tsx, line 14).', depth: 0 },
+        { text: 'It calls createOrder from api/orders.ts, line 3.', depth: 0 },
+        { text: 'That sends data to a server: POST /api/orders', depth: 1 },
+      ] }],
+      files: ['src/App.tsx', 'src/api/orders.ts'],
+    }
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(trace), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const overlay = mountOverlay({ root: '/proj', hint: false, traceUrl: '/__whatsthis/trace' })
+    overlay.open(inspect(document.querySelector('button')!)!)
+    await vi.waitFor(() => expect(overlay.host.shadowRoot!.querySelectorAll('.steps li').length).toBe(3))
+    const [url, init] = fetchMock.mock.calls[0] as any
+    expect(url).toBe('/__whatsthis/trace?loc=src%2FApp.tsx%3A20%3A5')
+    expect(init.headers['x-whats-this']).toBe('1')
+    const card = overlay.host.shadowRoot!.querySelector('.card')!
+    expect(card.querySelector('h3')!.textContent).toBe('When you click it:')
+    expect(card.querySelector('li.inner')!.textContent).toBe('That sends data to a server: POST /api/orders')
+    expect(card.textContent).toContain('Files involved: App.tsx, orders.ts')
+    overlay.destroy()
+    vi.unstubAllGlobals()
+  })
+
+  it('still shows the card when the trace fails', async () => {
+    document.body.innerHTML = '<p data-wt-loc="src/A.tsx:1:1">Hi</p>'
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
+    const overlay = mountOverlay({ root: '/proj', hint: false, traceUrl: '/__whatsthis/trace' })
+    overlay.open(inspect(document.querySelector('p')!)!)
+    await vi.waitFor(() => expect(overlay.host.shadowRoot!.querySelector('.steps')!.textContent).toBe(''))
+    expect(overlay.host.shadowRoot!.querySelector('.card')!.textContent).toContain('This is a paragraph that says "Hi"')
+    overlay.destroy()
+    vi.unstubAllGlobals()
+  })
+})
+
 describe('plain words', () => {
   it('names common elements the way a beginner would', () => {
     const el = (html: string) => { document.body.innerHTML = html; return document.body.firstElementChild! }

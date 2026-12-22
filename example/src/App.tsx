@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createOrder } from './api/orders'
 
 type Item = { name: string; price: number }
 
@@ -12,7 +13,7 @@ function PayButton({ total }: { total: number }) {
   const [paying, setPaying] = useState(false)
   async function pay() {
     setPaying(true)
-    await fetch('/api/orders', { method: 'POST', body: JSON.stringify({ total }) })
+    await createOrder(total)
     setPaying(false)
   }
   return (

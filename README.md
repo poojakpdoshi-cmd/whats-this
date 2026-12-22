@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 2 of 7. Hold Alt and click anything to see what it is, where its code lives and which parts of your app it belongs to. Step-by-step explanations come in a later milestone.
+> Status: milestone 3 of 7. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -24,7 +24,17 @@ export default defineConfig({
 Start your app (`npm run dev`), then:
 
 - **Hold Alt** (Option on Mac) and move your mouse: each part of the page lights up with its name and file.
-- **Alt + click** it: a card says, in plain words, what it is, which file and line draw it, which parts of your app it sits inside, and what runs when you click it. Your app does not react to that click.
+- **Alt + click** it: a card says, in plain words, what it is, which file and line draw it, which parts of your app it sits inside, and what runs when you use it, step by step. Your app does not react to that click.
+
+For the demo Pay button, the card says:
+
+> **When you click it:**
+> 1. Your app runs pay (App.tsx, line 14).
+> 2. It updates what you see on screen by changing "paying".
+> 3. It calls createOrder from api/orders.ts, line 3.
+>    ↳ That sends data to a server: POST /api/orders
+
+WhatsThis reads your code to find these steps. It spots server calls (`fetch`, axios), Supabase tables, browser storage, page changes, screen updates (`useState`) and functions from your other files. Nothing is sent anywhere: the steps come from your own dev server.
 - **Open this line in VS Code** jumps straight to the code. **Esc** closes the card.
 
 Options: `whatsThis({ overlay: false })` keeps only the tags, `whatsThis({ hint: false })` hides the first-time tip.

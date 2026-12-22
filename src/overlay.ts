@@ -13,7 +13,12 @@ export interface OverlayOptions {
   attribute?: string
   /** Show the one-time "hold Alt and click" hint. Default true. */
   hint?: boolean
+  /** Dev-server endpoint that traces what runs behind a click. */
+  traceUrl?: string
 }
+
+export interface TraceStepLike { text: string; depth: number }
+export interface TraceLike { handlers: { event: string; steps: TraceStepLike[] }[]; files: string[] }
 
 export interface ClickInfo {
   element: Element
@@ -151,6 +156,11 @@ const CSS = `
 .card .muted { color: #59636e; font-size: 12px; margin-top: 10px; }
 .card a { color: #2f6feb; }
 .close { position: absolute; top: 8px; right: 10px; border: 0; background: none; font-size: 18px; cursor: pointer; color: #59636e; }
+.steps h3 { font-size: 13px; margin: 10px 0 4px; }
+.steps ol { margin: 0 0 6px; padding-left: 20px; }
+.steps li { margin: 2px 0; }
+.steps li.inner { list-style: none; margin-left: -4px; color: #59636e; }
+.steps li.inner::before { content: "↳ "; }
 .hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 20px; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
 `
@@ -182,20 +192,38 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     Object.assign(tag.style, { display: 'block', left: `${Math.max(4, r.left)}px`, top: `${Math.max(4, r.top - 24)}px` })
   }
 
+  let openCount = 0
   const overlay: Overlay = {
     host,
     open(info) {
       const { title, lines } = cardText(info)
       body.textContent = ''
       const h = document.createElement('h2'); h.textContent = title; body.appendChild(h)
-      for (const line of lines) { const p = document.createElement('p'); p.textContent = line; body.appendChild(p) }
+      for (const line of lines) {
+        const p = document.createElement('p'); p.textContent = line
+        if (line.startsWith('When ')) p.className = 'action'
+        body.appendChild(p)
+      }
       const link = document.createElement('a')
       link.href = editorLink(options.root, info.location); link.textContent = 'Open this line in VS Code'
       const p = document.createElement('p'); p.appendChild(link); body.appendChild(p)
+      const steps = document.createElement('div'); steps.className = 'steps'; body.appendChild(steps)
       const note = document.createElement('p'); note.className = 'muted'
-      note.textContent = 'Coming soon: what happens step by step, where the data goes, and what could break.'
+      note.textContent = 'Coming soon: a plain-words summary and what could break.'
       body.appendChild(note)
       card.style.display = 'block'
+      if (options.traceUrl) {
+        const opened = ++openCount
+        steps.textContent = 'Reading the code behind it...'
+        loadTrace(options.traceUrl, info.location)
+          .then((trace) => {
+            if (opened !== openCount) return
+            renderTrace(steps, trace)
+            // The step list says the same thing in more detail, so drop the short version.
+            if (trace?.handlers.length) body.querySelectorAll('p.action').forEach((n) => n.remove())
+          })
+          .catch(() => { if (opened === openCount) steps.textContent = '' })
+      }
     },
     close() { card.style.display = 'none' },
     destroy() {
@@ -242,6 +270,32 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     safeSet('whats-this:hinted', '1')
   }
   return overlay
+}
+
+export async function loadTrace(url: string, loc: SourceLocation): Promise<TraceLike | null> {
+  const res = await fetch(`${url}?loc=${encodeURIComponent(`${loc.file}:${loc.line}:${loc.column}`)}`, { headers: { 'x-whats-this': '1' } })
+  return res.ok ? res.json() : null
+}
+
+/** Shows "When you click it" with numbered steps. Steps done by a called function are indented. */
+export function renderTrace(target: HTMLElement, trace: TraceLike | null): void {
+  target.textContent = ''
+  if (!trace || !trace.handlers.length) return
+  for (const h of trace.handlers) {
+    const title = document.createElement('h3'); title.textContent = `${h.event}:`; target.appendChild(title)
+    const list = document.createElement('ol')
+    for (const s of h.steps) {
+      const li = document.createElement('li'); li.textContent = s.text
+      if (s.depth > 0) li.className = 'inner'
+      list.appendChild(li)
+    }
+    target.appendChild(list)
+  }
+  if (trace.files.length > 1) {
+    const p = document.createElement('p')
+    p.textContent = `Files involved: ${trace.files.map((f) => f.split('/').pop()).join(', ')}`
+    target.appendChild(p)
+  }
 }
 
 function safeGet(k: string) { try { return localStorage.getItem(k) } catch { return null } }
