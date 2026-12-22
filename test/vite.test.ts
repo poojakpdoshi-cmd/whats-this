@@ -5,6 +5,11 @@ import whatsThis from '../src/vite'
 
 const root = fileURLToPath(new URL('../example', import.meta.url))
 
+// Test servers reuse ports, so an old kept-alive connection can be closed under us: try once more.
+const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+  try { return await globalThis.fetch(url, init) } catch { return globalThis.fetch(url, init) }
+}
+
 describe('Vite plugin', () => {
   it('only runs on the dev server', () => {
     expect(whatsThis().apply).toBe('serve')
@@ -52,6 +57,45 @@ describe('Vite plugin', () => {
       expect(body.handlers[0].steps.at(-1).text).toBe('That sends data to a server: POST /api/orders')
       expect((await fetch(url('../../etc/passwd:1:1'), { headers: { 'x-whats-this': '1' } })).status).toBe(404)
     } finally {
+      await server.close()
+    }
+  }, 30_000)
+
+  it('explains with no model when none is set up, and never shows the key', async () => {
+    const server = await createServer({
+      root, logLevel: 'silent', configFile: false,
+      plugins: [whatsThis({ explain: { mode: 'off' } })],
+      server: { port: 0, host: '127.0.0.1' }, optimizeDeps: { noDiscovery: true, include: [] },
+    })
+    await server.listen()
+    try {
+      const base = server.resolvedUrls!.local[0].replace(/\/$/, '')
+      const h = { 'x-whats-this': '1', 'Content-Type': 'application/json' }
+      const cfg = await (await fetch(`${base}/__whatsthis/config`, { headers: h })).json()
+      expect(cfg).toEqual({ mode: 'none', provider: null, model: null, sendsCode: false, label: 'no model (facts only)' })
+      const body = JSON.stringify({ loc: 'src/App.tsx:20:5', facts: { kind: 'a button', label: 'Pay', components: ['App', 'PayButton'] } })
+      expect((await fetch(`${base}/__whatsthis/explain`, { method: 'POST', body })).status).toBe(403)
+      const ex = await (await fetch(`${base}/__whatsthis/explain`, { method: 'POST', headers: h, body })).json()
+      expect(ex.by).toBe('WhatsThis, from your code (no AI model)')
+      expect(ex.couldBreak[0]).toMatch(/tap it again/)
+    } finally {
+      await server.close()
+    }
+  }, 30_000)
+
+  it('keeps your key on the server', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-never-show-this-1234567890'
+    const server = await createServer({ root, logLevel: 'silent', configFile: false, plugins: [whatsThis()], server: { port: 0, host: '127.0.0.1' }, optimizeDeps: { noDiscovery: true, include: [] } })
+    await server.listen()
+    try {
+      const base = server.resolvedUrls!.local[0].replace(/\/$/, '')
+      const text = await (await fetch(`${base}/__whatsthis/config`, { headers: { 'x-whats-this': '1' } })).text()
+      expect(JSON.parse(text)).toMatchObject({ mode: 'key', sendsCode: true })
+      expect(text).not.toContain('never-show-this')
+      const overlay = await server.transformRequest('/@whats-this/overlay')
+      expect(overlay!.code).not.toContain('never-show-this')
+    } finally {
+      delete process.env.ANTHROPIC_API_KEY
       await server.close()
     }
   }, 30_000)

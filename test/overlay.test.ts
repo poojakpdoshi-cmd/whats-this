@@ -131,6 +131,58 @@ describe('steps from the code', () => {
   })
 })
 
+describe('plain-words explanation in the card', () => {
+  const explanation = {
+    summary: 'This is the button that pays for your cart.',
+    dataGoesTo: 'Your cart total goes to /api/orders.',
+    couldBreak: ['Tapping twice can create two orders.'],
+    by: 'Anthropic (claude-haiku-4-5), with your key',
+    sentFiles: ['src/App.tsx', 'src/api/orders.ts'],
+  }
+  const routes = (config: object) => vi.fn(async (url: string) =>
+    new Response(JSON.stringify(url.startsWith('/__whatsthis/config') ? config : explanation), { status: 200 }))
+  const opts = { root: '/proj', hint: false, configUrl: '/__whatsthis/config', explainUrl: '/__whatsthis/explain' }
+
+  it('asks before sending code to a provider, then explains', async () => {
+    localStorage.clear()
+    document.body.innerHTML = '<button data-wt-loc="src/App.tsx:20:5">Pay</button>'
+    const fetchMock = routes({ mode: 'key', provider: 'anthropic', sendsCode: true, label: 'Anthropic (claude-haiku-4-5), with your key' })
+    vi.stubGlobal('fetch', fetchMock)
+    const overlay = mountOverlay(opts)
+    overlay.open(inspect(document.querySelector('button')!)!)
+    const shadow = overlay.host.shadowRoot!
+    await vi.waitFor(() => expect(shadow.querySelector('.plain button')).not.toBeNull())
+    expect(shadow.querySelector('.plain')!.textContent).toContain('WhatsThis can send the code behind it to Anthropic (claude-haiku-4-5), with your key. Passwords and keys it finds are hidden first.')
+    expect(fetchMock).toHaveBeenCalledTimes(1) // only the config, no code sent yet
+    ;(shadow.querySelector('.plain button') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(shadow.querySelector('.plain .summary')?.textContent).toBe('This is the button that pays for your cart.'))
+    const text = shadow.querySelector('.plain')!.textContent!
+    expect(text).toContain('Where the data goes:Your cart total goes to /api/orders.')
+    expect(text).toContain('What could break:Tapping twice can create two orders.')
+    expect(text).toContain('Sent: App.tsx, orders.ts.')
+    const sent = JSON.parse((fetchMock.mock.calls[1] as any)[1].body)
+    expect(sent).toEqual({ loc: 'src/App.tsx:20:5', facts: { kind: 'a button', label: 'Pay', components: [] } })
+    overlay.destroy()
+    // Next time it doesn't ask again.
+    const again = mountOverlay(opts)
+    again.open(inspect(document.querySelector('button')!)!)
+    await vi.waitFor(() => expect(again.host.shadowRoot!.querySelector('.plain .summary')).not.toBeNull())
+    again.destroy()
+    vi.unstubAllGlobals()
+  })
+
+  it('explains straight away with a local model, without asking', async () => {
+    localStorage.clear()
+    document.body.innerHTML = '<button data-wt-loc="src/App.tsx:20:5">Pay</button>'
+    vi.stubGlobal('fetch', routes({ mode: 'local', provider: 'ollama', sendsCode: false, label: 'qwen2.5-coder:7b on this computer' }))
+    const overlay = mountOverlay(opts)
+    overlay.open(inspect(document.querySelector('button')!)!)
+    await vi.waitFor(() => expect(overlay.host.shadowRoot!.querySelector('.plain .summary')).not.toBeNull())
+    overlay.destroy()
+    vi.unstubAllGlobals()
+  })
+})
+
 describe('plain words', () => {
   it('names common elements the way a beginner would', () => {
     const el = (html: string) => { document.body.innerHTML = html; return document.body.firstElementChild! }

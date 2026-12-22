@@ -18,7 +18,20 @@ export interface OverlayOptions {
   traceUrl?: string
   /** How long "Do it for real" watches, in ms. Default 2500. */
   watchMs?: number
+  /** Dev-server endpoints for explanations. */
+  configUrl?: string
+  explainUrl?: string
 }
+
+export interface ExplanationLike {
+  summary: string
+  dataGoesTo: string | null
+  couldBreak: string[]
+  by: string
+  sentFiles: string[]
+  note?: string
+}
+export interface ModelConfigLike { mode: string; sendsCode: boolean; label: string; provider: string | null }
 
 export interface TraceStepLike { text: string; depth: number }
 export interface TraceLike { handlers: { event: string; steps: TraceStepLike[] }[]; files: string[] }
@@ -167,6 +180,9 @@ const CSS = `
 .run { margin-top: 8px; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid #2f6feb; background: #2f6feb; color: #fff; cursor: pointer; }
 .run:disabled { opacity: .6; cursor: default; }
 .live h3 { font-size: 13px; margin: 10px 0 4px; }
+.plain .summary { font-weight: 600; margin: 6px 0; }
+.plain h3 { font-size: 13px; margin: 10px 0 4px; }
+.plain ul { margin: 0 0 6px; padding-left: 20px; }
 .hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 20px; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
 `
@@ -199,9 +215,41 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   }
 
   let openCount = 0
+  let config: Promise<ModelConfigLike | null> | null = null
+  const getConfig = () => (config ??= fetch(options.configUrl!, { headers: { 'x-whats-this': '1' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null))
+
+  const explainInto = async (target: HTMLElement, info: ClickInfo, current: () => boolean) => {
+    const cfg = await getConfig()
+    if (!current()) return
+    const go = async () => {
+      target.textContent = cfg?.mode === 'local' ? 'Thinking on your computer... this can take up to 20 seconds.' : 'Thinking...'
+      try {
+        const res = await fetch(options.explainUrl!, {
+          method: 'POST',
+          headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ loc: `${info.location.file}:${info.location.line}:${info.location.column}`, facts: { kind: info.kind, label: info.label, components: info.components } }),
+        })
+        if (!current()) return
+        renderExplanation(target, res.ok ? await res.json() : null)
+      } catch { if (current()) target.textContent = '' }
+    }
+    const consentKey = `whats-this:consent:${cfg?.provider ?? ''}`
+    if (cfg?.sendsCode && !safeGet(consentKey)) {
+      target.textContent = ''
+      const ask = document.createElement('p')
+      ask.textContent = `To explain this in plain words, WhatsThis can send the code behind it to ${cfg.label}. Passwords and keys it finds are hidden first.`
+      const yes = document.createElement('button'); yes.className = 'run'; yes.type = 'button'
+      yes.textContent = `Explain with ${cfg.label.split(' (')[0]}`
+      yes.addEventListener('click', () => { safeSet(consentKey, '1'); go() })
+      target.append(ask, yes)
+      return
+    }
+    go()
+  }
   const overlay: Overlay = {
     host,
     open(info) {
+      const opened = ++openCount
       const { title, lines } = cardText(info)
       body.textContent = ''
       const h = document.createElement('h2'); h.textContent = title; body.appendChild(h)
@@ -213,6 +261,10 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       const link = document.createElement('a')
       link.href = editorLink(options.root, info.location); link.textContent = 'Open this line in VS Code'
       const p = document.createElement('p'); p.appendChild(link); body.appendChild(p)
+      const plain = document.createElement('div'); plain.className = 'plain'; body.insertBefore(plain, body.children[1] ?? null)
+      if (options.explainUrl && options.configUrl) {
+        explainInto(plain, info, () => opened === openCount)
+      }
       const steps = document.createElement('div'); steps.className = 'steps'; body.appendChild(steps)
       if (canRunForReal(info)) {
         const live = document.createElement('div'); live.className = 'live'
@@ -236,12 +288,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         live.append(run, warn)
         body.appendChild(live)
       }
-      const note = document.createElement('p'); note.className = 'muted'
-      note.textContent = 'Coming soon: a plain-words summary and what could break.'
-      body.appendChild(note)
       card.style.display = 'block'
       if (options.traceUrl) {
-        const opened = ++openCount
         steps.textContent = 'Reading the code behind it...'
         loadTrace(options.traceUrl, info.location)
           .then((trace) => {
@@ -316,6 +364,28 @@ export function doAction(el: Element): void {
   } else if (el instanceof HTMLElement) {
     el.click()
   }
+}
+
+/** "In plain words", "Where the data goes" and "What could break". */
+export function renderExplanation(target: HTMLElement, ex: ExplanationLike | null): void {
+  target.textContent = ''
+  if (!ex) return
+  const summary = document.createElement('p'); summary.className = 'summary'; summary.textContent = ex.summary
+  target.appendChild(summary)
+  if (ex.dataGoesTo) {
+    const h = document.createElement('h3'); h.textContent = 'Where the data goes:'
+    const p = document.createElement('p'); p.textContent = ex.dataGoesTo
+    target.append(h, p)
+  }
+  if (ex.couldBreak.length) {
+    const h = document.createElement('h3'); h.textContent = 'What could break:'
+    const ul = document.createElement('ul')
+    for (const r of ex.couldBreak) { const li = document.createElement('li'); li.textContent = r; ul.appendChild(li) }
+    target.append(h, ul)
+  }
+  const by = document.createElement('p'); by.className = 'muted'
+  by.textContent = `Explained by ${ex.by}.` + (ex.sentFiles.length ? ` Sent: ${ex.sentFiles.map((f) => f.split('/').pop()).join(', ')}.` : '') + (ex.note ? ` ${ex.note}` : '')
+  target.appendChild(by)
 }
 
 export async function loadTrace(url: string, loc: SourceLocation): Promise<TraceLike | null> {

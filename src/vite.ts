@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tagJsx, DEFAULT_ATTRIBUTE } from './tag.js'
 import { traceElement } from './trace.js'
+import { explain, resolveModel, type ExplainOptions, type Resolved } from './explain.js'
 
 export interface WhatsThisOptions {
   /** Attribute name written on each element. Default: data-wt-loc */
@@ -11,11 +12,15 @@ export interface WhatsThisOptions {
   overlay?: boolean
   /** Show the one-time "hold Alt and click" hint. Default: true */
   hint?: boolean
+  /** How explanations are made: your key, a local model, or none. Default: auto. */
+  explain?: ExplainOptions
 }
 
 const OVERLAY_ID = '/@whats-this/overlay'
 const RESOLVED_OVERLAY_ID = '\0whats-this-overlay'
 export const TRACE_PATH = '/__whatsthis/trace'
+export const CONFIG_PATH = '/__whatsthis/config'
+export const EXPLAIN_PATH = '/__whatsthis/explain'
 
 /** Path to overlay.ts when running from source, overlay.js when installed from npm. */
 function overlayModulePath(): string {
@@ -56,13 +61,52 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
         if (!result) return send(404, { error: 'not found' })
         send(200, result)
       })
+
+      // Which way explanations are made. Never includes the key.
+      let resolved: Promise<Resolved> | null = null
+      let resolvedAt = 0
+      const model = () => {
+        // Look again now and then, so starting Ollama later just works.
+        if (!resolved || Date.now() - resolvedAt > 30_000) { resolved = resolveModel(options.explain); resolvedAt = Date.now() }
+        return resolved
+      }
+      server.middlewares.use(CONFIG_PATH, async (req, res) => {
+        if (req.headers['x-whats-this'] !== '1') { res.statusCode = 403; return res.end() }
+        const { mode, provider, model: name, sendsCode, label } = await model()
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ mode, provider, model: name, sendsCode, label }))
+      })
+      server.middlewares.use(EXPLAIN_PATH, (req, res) => {
+        const send = (status: number, body: unknown) => {
+          res.statusCode = status
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify(body))
+        }
+        if (req.method !== 'POST' || req.headers['x-whats-this'] !== '1') { req.resume(); return req.on('end', () => send(403, { error: 'forbidden' })) }
+        let raw = ''
+        req.on('data', (c) => { raw += c; if (raw.length > 20_000) { raw = ''; req.destroy() } })
+        req.on('end', async () => {
+          let body: any
+          try { body = JSON.parse(raw) } catch { return send(400, { error: 'bad request' }) }
+          const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '')
+          const facts = {
+            kind: str(body?.facts?.kind, 60) || 'a part of the page',
+            label: str(body?.facts?.label, 80),
+            components: Array.isArray(body?.facts?.components) ? body.facts.components.slice(0, 12).map((c: unknown) => str(c, 60)) : [],
+          }
+          const live = Array.isArray(body?.live) ? body.live.slice(0, 12).map((l: unknown) => str(l, 200)) : []
+          const trace = traceElement(root, str(body?.loc, 300))
+          if (!trace) return send(404, { error: 'not found' })
+          send(200, await explain(root, await model(), facts, trace, live))
+        })
+      })
     },
     resolveId(id) {
       if (id === OVERLAY_ID) return RESOLVED_OVERLAY_ID
     },
     load(id) {
       if (id !== RESOLVED_OVERLAY_ID) return
-      const settings = JSON.stringify({ root, attribute, hint: options.hint !== false, traceUrl: TRACE_PATH })
+      const settings = JSON.stringify({ root, attribute, hint: options.hint !== false, traceUrl: TRACE_PATH, configUrl: CONFIG_PATH, explainUrl: EXPLAIN_PATH })
       return `import { mountOverlay } from ${JSON.stringify('/@fs/' + overlayModulePath().replace(/^\//, ''))}\nmountOverlay(${settings})\n`
     },
     transformIndexHtml() {
@@ -80,5 +124,7 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
 export { whatsThis, tagJsx }
 export { parseLoc, DEFAULT_ATTRIBUTE } from './tag.js'
 export { traceElement } from './trace.js'
+export { explain, resolveModel, factsOnly } from './explain.js'
+export type { ExplainOptions, Explanation, ModelConfig } from './explain.js'
 export type { TraceResult, TraceStep, HandlerTrace } from './trace.js'
 export type { SourceLocation } from './tag.js'

@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 4 of 7. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 5 of 7. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -42,6 +42,30 @@ Press **Do it for real and watch** in the card and WhatsThis really clicks it, t
 > The screen changed in one place: a button (App.tsx, line 20).
 
 It catches server calls (`fetch` and `XMLHttpRequest`, so axios too), which parts of the screen changed, page address changes and errors, with plain words for server answers like 401 ("said you need to log in") or 500 ("had an error on its side"). It never reads what was sent or received, and it hides the values in addresses (`/api/orders?id=…`). This is a real click, so it may save data or call your server, and the card says so.
+
+## Plain-words explanations
+
+At the top of the card WhatsThis says what the thing is for, where the data goes and what could break. You choose how:
+
+| Way | Cost | What leaves your computer |
+|---|---|---|
+| **No model** (works out of the box) | Free | Nothing. The card is built from your code alone, including real risk checks. |
+| **Local model with [Ollama](https://ollama.com)** | Free | Nothing. Install Ollama, run `ollama pull qwen2.5-coder:7b`, and WhatsThis finds it. Needs about 8 GB of memory and can take 10 to 20 seconds. |
+| **Your own API key** | Your provider's normal price, about a cent per explanation | Only the functions behind the click, with passwords and keys hidden first. The card asks before the first send. |
+
+Set a key in a `.env.local` file that Vite already keeps out of the browser, or in your shell:
+
+```sh
+ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY=...
+# Any OpenAI-compatible API (OpenRouter, Gemini's OpenAI API, ...):
+WHATSTHIS_API_KEY=... WHATSTHIS_PROVIDER=openai WHATSTHIS_BASE_URL=https://openrouter.ai/api/v1 WHATSTHIS_MODEL=...
+```
+
+Or in `vite.config.ts`: `whatsThis({ explain: { mode: 'local' } })`, `mode: 'off'`, or `{ provider: 'openai', model: '...' }`. Your key stays on your dev server and is never sent to the browser. Model names change often, so check your provider's list if a default stops working.
+
+Even with no model, WhatsThis checks for: buttons that can be tapped twice while saving, server calls with no error handling, server answers that are never checked, and secret keys written in front-end code.
+
+## How the steps are found
 
 WhatsThis reads your code to find the steps. It spots server calls (`fetch`, axios), Supabase tables, browser storage, page changes, screen updates (`useState`) and functions from your other files. Nothing is sent anywhere: the steps come from your own dev server.
 - **Open this line in VS Code** jumps straight to the code. **Esc** closes the card.
