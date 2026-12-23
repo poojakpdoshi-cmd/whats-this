@@ -2,7 +2,7 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 10, ready for a first release. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 12. Tested in real Chromium on the demo and on a shop like the ones AI app builders make. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -88,6 +88,17 @@ If you already use Claude Code or Cursor, they can explain what you click, at no
 ```
 
 Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets three tools: `whatsthis_last_click`, `whatsthis_recent_clicks` and `whatsthis_explain`. WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only, no code).
+
+## Works with how AI builders write apps
+
+Tested on a shop with TypeScript, React Router, a shadcn-style `ui/button`, a cart context with a `useCart()` hook, a zustand store and a modal form:
+
+- Clicking a `<Button>` from your `components/ui` folder shows the place where *you* used it (ProductCard.tsx), not the generic button file. WhatsThis tags each place you use a component, and the button passes that tag down to the page.
+- `const { addItem } = useCart()`, `useContext(...)`, `useCallback(...)` and zustand stores (`useStore((s) => s.toggle)`) are followed into the file that defines them.
+- A submit button with no `onClick` of its own explains what its form does. Router links say which page they open.
+- "Drawn by" lists only your own components, not the router's internals.
+
+Turn component tagging off with `whatsThis({ components: false })` if a component of yours complains about an unknown `data-wt-loc` prop.
 
 ## How the steps are found
 

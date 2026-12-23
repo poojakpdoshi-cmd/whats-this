@@ -13,14 +13,21 @@ describe('tagJsx', () => {
     expect(out.code).toContain('<button data-wt-loc="src/App.tsx:3:5">Go</button>')
   })
 
-  it('leaves components, member tags, fragments and existing attributes alone', () => {
-    const code = 'const A = () => <><Button /><motion.div /><span data-wt-loc="x:1:1" /><b /></>'
+  it('tags components so clicks land where you used them, but leaves React building blocks alone', () => {
+    const code = 'const A = () => <><Button /><motion.div /><span data-wt-loc="x:1:1" /><b /><Ctx.Provider value={1}><Suspense><Fragment /></Suspense></Ctx.Provider></>'
     const out = tag(code)!
-    expect(out.count).toBe(1)
-    expect(out.code).toContain('<Button />')
-    expect(out.code).toContain('<motion.div />')
+    expect(out.count).toBe(3)
+    expect(out.code).toContain('<Button data-wt-loc="src/App.tsx:1:19" />')
+    expect(out.code).toContain('<motion.div data-wt-loc="src/App.tsx:1:29" />')
     expect(out.code).toContain('<span data-wt-loc="x:1:1" />')
     expect(out.code).toContain('<b data-wt-loc="src/App.tsx:1:71" />')
+    expect(out.code).toContain('<Ctx.Provider value={1}><Suspense><Fragment /></Suspense></Ctx.Provider>')
+    expect(tagJsx(code, '/proj/src/App.tsx', { root, components: false })!.count).toBe(1)
+  })
+
+  it('puts the tag before spread props, so a component passing props down keeps the outer place', () => {
+    const out = tag('const B = (props) => <button className="x" {...props} />')!
+    expect(out.code).toContain('<button data-wt-loc="src/App.tsx:1:22" className="x" {...props} />')
   })
 
   it('parses TypeScript in .tsx files', () => {

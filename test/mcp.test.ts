@@ -12,7 +12,6 @@ const example = fs.mkdtempSync('/tmp/wt-mcp-')
 fs.cpSync(fileURLToPath(new URL('../example/src', import.meta.url)), `${example}/src`, { recursive: true })
 
 beforeAll(() => {
-  execSync('npx tsc -p tsconfig.json', { cwd: repo })
   fs.rmSync(clicksFile(example), { force: true })
 }, 60_000)
 

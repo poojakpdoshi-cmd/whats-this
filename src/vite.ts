@@ -13,6 +13,8 @@ export interface WhatsThisOptions {
   overlay?: boolean
   /** Show the one-time "hold Alt and click" hint. Default: true */
   hint?: boolean
+  /** Also tag components like <Button>, so clicks land on the line where you used them. Default: true */
+  components?: boolean
   /** How explanations are made: your key, a local model, or none. Default: auto. */
   explain?: ExplainOptions
 }
@@ -160,7 +162,7 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
       return [{ tag: 'script', attrs: { type: 'module', src: OVERLAY_ID }, injectTo: 'body' }]
     },
     transform(code, id) {
-      const result = tagJsx(code, id, { root, attribute })
+      const result = tagJsx(code, id, { root, attribute, components: options.components })
       if (!result) return null
       return { code: result.code, map: result.map }
     },

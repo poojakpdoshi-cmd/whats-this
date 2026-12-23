@@ -94,15 +94,30 @@ const lineOf = (sf: ts.SourceFile, node: ts.Node) => sf.getLineAndCharacterOfPos
 
 type FnNode = ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration
 
+interface HookRef {
+  /** The hook it came from, like useCart, useContext or useCartStore. */
+  hook: string
+  /** The name inside the hook, like addItem. Empty for the whole object. */
+  prop: string
+  /** First argument, for useContext(CartContext). */
+  arg?: string
+}
+
 interface Scope {
   functions: Map<string, FnNode[]>
   imports: Map<string, { spec: string; name: string }>
   setters: Map<string, string>
   params: Set<string>
+  /** Functions that come out of hooks: const { addItem } = useCart() */
+  hooks: Map<string, HookRef>
+  /** Whole objects from hooks: const cart = useCart(), then cart.add() */
+  hookObjects: Map<string, HookRef>
 }
 
+const BUILTIN_HOOKS = /^use(State|Reducer|Ref|Memo|Callback|Effect|LayoutEffect|Id|Transition|DeferredValue|Navigate|Params|Location|SearchParams)$/
+
 function scan(sf: ts.SourceFile): Scope {
-  const scope: Scope = { functions: new Map(), imports: new Map(), setters: new Map(), params: new Set() }
+  const scope: Scope = { functions: new Map(), imports: new Map(), setters: new Map(), params: new Set(), hooks: new Map(), hookObjects: new Map() }
   const addFn = (name: string, fn: FnNode) => scope.functions.set(name, [...(scope.functions.get(name) ?? []), fn])
   const visit = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -116,6 +131,30 @@ function scan(sf: ts.SourceFile): Scope {
     if (ts.isFunctionDeclaration(node) && node.name) addFn(node.name.text, node)
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
         (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) addFn(node.name.text, node.initializer)
+    // const save = useCallback(async () => { ... }, [])
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(node.initializer) &&
+        /^(React\.)?use(Callback|Memo)$/.test(node.initializer.expression.getText(sf))) {
+      const fn = node.initializer.arguments[0]
+      if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) addFn(node.name.text, fn)
+    }
+    // Functions from your own hooks, stores and contexts.
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer) && ts.isIdentifier(node.initializer.expression)) {
+      const hook = node.initializer.expression.text
+      if (/^use[A-Z]/.test(hook) && !BUILTIN_HOOKS.test(hook)) {
+        const first = node.initializer.arguments[0]
+        const arg = first && ts.isIdentifier(first) ? first.text : undefined
+        if (ts.isObjectBindingPattern(node.name)) {
+          for (const el of node.name.elements) {
+            if (ts.isIdentifier(el.name)) scope.hooks.set(el.name.text, { hook, prop: (el.propertyName ?? el.name).getText(sf), arg })
+          }
+        } else if (ts.isIdentifier(node.name)) {
+          // const addItem = useCartStore((s) => s.addItem)
+          if (first && (ts.isArrowFunction(first) || ts.isFunctionExpression(first)) && ts.isPropertyAccessExpression(first.body)) {
+            scope.hooks.set(node.name.text, { hook, prop: first.body.name.text, arg })
+          } else scope.hookObjects.set(node.name.text, { hook, prop: '', arg })
+        }
+      }
+    }
     // const [paying, setPaying] = useState(...)
     if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name) && node.initializer && ts.isCallExpression(node.initializer) &&
         /^use(State|Reducer)$/.test(node.initializer.expression.getText(sf).replace(/^React\./, ''))) {
@@ -192,7 +231,17 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
       if (ts.isIdentifier(callee)) {
         const name = callee.text
         if (name === 'fetch') { const url = stringArg(sf, node.arguments[0]); push({ kind: 'network', depth, where: whereFor(url), text: networkText(methodOf(sf, node.arguments[1]), url, depth) }) }
-        else if (scope.setters.has(name)) { if (!depth) push({ kind: 'state', depth, text: `It updates what you see on screen by changing "${scope.setters.get(name)}".` }) }
+        else if (scope.setters.has(name)) push({ kind: 'state', depth, text: `${who} updates what you see on screen by changing "${scope.setters.get(name)}".` })
+        else if (name === 'set' && scope.params.has('set')) push({ kind: 'state', depth, text: `${who} updates data shared across your app, so every part that shows it changes.` })
+        else if (scope.hooks.has(name) && !depth) {
+          const ref = scope.hooks.get(name)!
+          const r = resolveHook(ctx, file, scope, ref, ref.prop)
+          if (r && !ctx.seen.has(r.fn)) {
+            ctx.seen.add(r.fn); ctx.files.add(r.info.rel)
+            push({ kind: 'call', depth, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `It runs ${name}, which comes from ${hookLabel(ref)} (${short(r.info.rel)}, line ${lineOf(r.info.sf, r.fn)}).` })
+            stepsOfFunction(ctx, r.info, r.scope, r.fn, 1).forEach(push)
+          }
+        }
         else if (/^(alert|confirm|prompt)$/.test(name)) push({ kind: 'popup', depth, text: `${who} shows a pop-up message.` })
         else if (name === 'navigate') push({ kind: 'navigate', depth, text: `${who} takes you to another page: ${stringArg(sf, node.arguments[0])}` })
         else if (scope.imports.has(name)) {
@@ -225,10 +274,19 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
       } else if (ts.isPropertyAccessExpression(callee)) {
         const obj = callee.expression.getText(sf)
         const prop = callee.name.text
-        if (/^(local|session)Storage$/.test(obj)) {
+        if (scope.hookObjects.has(obj) && !depth) {
+          const ref = scope.hookObjects.get(obj)!
+          const r = resolveHook(ctx, file, scope, ref, prop)
+          if (r && !ctx.seen.has(r.fn)) {
+            ctx.seen.add(r.fn); ctx.files.add(r.info.rel)
+            push({ kind: 'call', depth, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `It runs ${obj}.${prop}, which comes from ${hookLabel(ref)} (${short(r.info.rel)}, line ${lineOf(r.info.sf, r.fn)}).` })
+            stepsOfFunction(ctx, r.info, r.scope, r.fn, 1).forEach(push)
+          }
+        } else if (/^(local|session)Storage$/.test(obj)) {
           const what = stringArg(sf, node.arguments[0])
           const verb = prop === 'setItem' ? 'saves' : prop === 'removeItem' ? 'removes' : 'reads'
-          push({ kind: 'storage', depth, where: `this browser's own storage (under "${what}")`, text: `${who} ${verb} "${what}" in this browser's storage.` })
+          const prep = verb === 'removes' ? 'from' : 'in'
+          push({ kind: 'storage', depth, where: verb === 'saves' ? `this browser's own storage (under "${what}")` : undefined, text: `${who} ${verb} "${what}" ${prep} this browser's storage.` })
         } else if (/^(axios|api|http|client)$/.test(obj) && /^(get|post|put|patch|delete)$/.test(prop)) {
           const url = stringArg(sf, node.arguments[0])
           push({ kind: 'network', depth, where: whereFor(url), text: networkText(prop.toUpperCase(), url, depth) })
@@ -249,6 +307,50 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
   const body = (fn as any).body ?? fn
   visit(body)
   return steps
+}
+
+/** Any function called `name` in a file: a declaration, a const, an object property or a method. */
+function findNamedFunction(sf: ts.SourceFile, name: string): FnNode | null {
+  let found: FnNode | null = null
+  const isFn = (n?: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression => !!n && (ts.isArrowFunction(n) || ts.isFunctionExpression(n))
+  const visit = (node: ts.Node) => {
+    if (found) return
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node
+    else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) {
+      if (isFn(node.initializer)) found = node.initializer
+      else if (node.initializer && ts.isCallExpression(node.initializer) && isFn(node.initializer.arguments[0])) found = node.initializer.arguments[0] as FnNode
+    } else if (ts.isPropertyAssignment(node) && node.name.getText(sf) === name && isFn(node.initializer)) found = node.initializer
+    else if (ts.isMethodDeclaration(node) && node.name.getText(sf) === name) found = node
+    if (!found) ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return found
+}
+
+interface Resolved {
+  info: FileInfo
+  scope: Scope
+  fn: FnNode
+}
+
+/** Follows addItem from `const { addItem } = useCart()` into the file that defines it. */
+function resolveHook(ctx: Ctx, file: FileInfo, scope: Scope, ref: HookRef, prop: string): Resolved | null {
+  const source = ref.hook === 'useContext' && ref.arg ? ref.arg : ref.hook
+  let info: FileInfo | null = null
+  const imp = scope.imports.get(source)
+  if (imp) {
+    const target = resolveModule(ctx.root, file.abs, imp.spec)
+    info = target ? readSource(ctx.root, target) : null
+  } else if (scope.functions.has(source) || file.sf.text.includes(source)) {
+    info = file
+  }
+  if (!info) return null
+  const fn = findNamedFunction(info.sf, prop)
+  return fn ? { info, scope: info === file ? scope : scan(info.sf), fn } : null
+}
+
+function hookLabel(ref: HookRef): string {
+  return ref.hook === 'useContext' && ref.arg ? `${ref.arg} (data shared across your app)` : ref.hook
 }
 
 function findExport(sf: ts.SourceFile, scope: Scope, name: string): FnNode | null {
@@ -291,43 +393,93 @@ export function traceElement(root: string, loc: string): TraceResult | null {
   const ctx: Ctx = { root, files: new Set([file.rel]), seen: new Set() }
   const handlers: HandlerTrace[] = []
 
+  const stepsFor = (expr: ts.Expression, at: number): TraceStep[] => {
+    if (ts.isIdentifier(expr)) {
+      if (scope.hooks.has(expr.text)) {
+        const ref = scope.hooks.get(expr.text)!
+        const r = resolveHook(ctx, file, scope, ref, ref.prop)
+        if (!r) return []
+        ctx.seen.add(r.fn); ctx.files.add(r.info.rel)
+        return [{ kind: 'run', depth: 0, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `Your app runs ${expr.text}, which comes from ${hookLabel(ref)} (${short(r.info.rel)}, line ${lineOf(r.info.sf, r.fn)}).` },
+          ...stepsOfFunction(ctx, r.info, r.scope, r.fn, 0)]
+      }
+      if (scope.params.has(expr.text) && !scope.functions.has(expr.text)) {
+        return [{ kind: 'prop', depth: 0, text: `It runs ${expr.text}, a function given to this part by the part of the app around it.` }]
+      }
+      const fn = nearestFn(scope, expr.text, at)
+      if (fn) {
+        ctx.seen.add(fn)
+        return [{ kind: 'run', depth: 0, file: file.rel, line: lineOf(file.sf, fn), text: `Your app runs ${expr.text} (${short(file.rel)}, line ${lineOf(file.sf, fn)}).` },
+          ...stepsOfFunction(ctx, file, scope, fn, 0)]
+      }
+      if (scope.imports.has(expr.text)) {
+        const imp = scope.imports.get(expr.text)!
+        const target = resolveModule(root, file.abs, imp.spec)
+        const info = target ? readSource(root, target) : null
+        const tScope = info ? scan(info.sf) : null
+        const exported = info && tScope ? findExport(info.sf, tScope, imp.name) : null
+        if (info && tScope && exported) {
+          ctx.files.add(info.rel)
+          ctx.seen.add(exported)
+          return [{ kind: 'run', depth: 0, file: info.rel, line: lineOf(info.sf, exported), text: `Your app runs ${expr.text} (${short(info.rel)}, line ${lineOf(info.sf, exported)}).` },
+            ...stepsOfFunction(ctx, info, tScope, exported, 0)]
+        }
+      }
+      return []
+    }
+    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+      return [{ kind: 'run', depth: 0, file: file.rel, line: lineOf(file.sf, expr), text: `Your app runs a small function written right here (${short(file.rel)}, line ${lineOf(file.sf, expr)}).` },
+        ...stepsOfFunction(ctx, file, scope, expr, 0)]
+    }
+    if (ts.isPropertyAccessExpression(expr) && /^on[A-Z]/.test(expr.name.text)) {
+      return [{ kind: 'prop', depth: 0, text: `It runs ${expr.name.text}, a function given to this part by the part of the app around it.` }]
+    }
+    // onClick={select(item)}: a function that makes the real handler. Describe the function it calls.
+    if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) return stepsFor(expr.expression, at)
+    return []
+  }
+
+  const attrValue = (element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, name: string): ts.JsxAttribute | undefined =>
+    element.attributes.properties.find((a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText(file.sf) === name)
+  const literal = (a?: ts.JsxAttribute): string | null => {
+    if (!a?.initializer) return null
+    if (ts.isStringLiteral(a.initializer)) return a.initializer.text
+    if (ts.isJsxExpression(a.initializer) && a.initializer.expression && ts.isStringLiteralLike(a.initializer.expression)) return a.initializer.expression.text
+    return null
+  }
+
   for (const attr of el.attributes.properties) {
     if (!ts.isJsxAttribute(attr) || !attr.initializer || !ts.isJsxExpression(attr.initializer) || !attr.initializer.expression) continue
     const name = attr.name.getText(file.sf)
     if (!/^on[A-Z]/.test(name)) continue
-    const expr = attr.initializer.expression
     const event = EVENTS[name] ?? `When the "${name.slice(2).toLowerCase()}" event happens`
-    let steps: TraceStep[] = []
-    if (ts.isIdentifier(expr)) {
-      if (scope.params.has(expr.text) && !scope.functions.has(expr.text)) {
-        steps = [{ kind: 'prop', depth: 0, text: `It runs ${expr.text}, a function given to this part by the part of the app around it.` }]
-      } else {
-        const fn = nearestFn(scope, expr.text, attr.pos)
-        if (fn) {
-          ctx.seen.add(fn)
-          steps = [{ kind: 'run', depth: 0, file: file.rel, line: lineOf(file.sf, fn), text: `Your app runs ${expr.text} (${short(file.rel)}, line ${lineOf(file.sf, fn)}).` },
-            ...stepsOfFunction(ctx, file, scope, fn, 0)]
-        } else if (scope.imports.has(expr.text)) {
-          const imp = scope.imports.get(expr.text)!
-          const target = resolveModule(root, file.abs, imp.spec)
-          const info = target ? readSource(root, target) : null
-          const tScope = info ? scan(info.sf) : null
-          const exported = info && tScope ? findExport(info.sf, tScope, imp.name) : null
-          if (info && tScope && exported) {
-            ctx.files.add(info.rel)
-            ctx.seen.add(exported)
-            steps = [{ kind: 'run', depth: 0, file: info.rel, line: lineOf(info.sf, exported), text: `Your app runs ${expr.text} (${short(info.rel)}, line ${lineOf(info.sf, exported)}).` },
-              ...stepsOfFunction(ctx, info, tScope, exported, 0)]
-          }
-        }
-      }
-    } else if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
-      steps = [{ kind: 'run', depth: 0, file: file.rel, line: lineOf(file.sf, expr), text: `Your app runs a small function written right here (${short(file.rel)}, line ${lineOf(file.sf, expr)}).` },
-        ...stepsOfFunction(ctx, file, scope, expr, 0)]
-    } else if (ts.isPropertyAccessExpression(expr) && /^on[A-Z]/.test(expr.name.text)) {
-      steps = [{ kind: 'prop', depth: 0, text: `It runs ${expr.name.text}, a function given to this part by the part of the app around it.` }]
-    }
+    const steps = stepsFor(attr.initializer.expression, attr.pos)
     if (steps.length) handlers.push({ event, steps })
+  }
+
+  const tag = el.tagName.getText(file.sf)
+  if (!handlers.length) {
+    // Links: <Link to="/cart">, <NavLink>, <a href>.
+    const to = literal(attrValue(el, 'to')) ?? literal(attrValue(el, 'href'))
+    if (to && /^(a|Link|NavLink)$|Link$/.test(tag)) {
+      const outside = /^https?:\/\//.test(to)
+      handlers.push({ event: 'When you click it', steps: [{ kind: 'navigate', depth: 0, where: outside ? whereFor(to) : undefined, text: outside ? `It opens another website: ${to}` : `It takes you to another page: ${to}` }] })
+    }
+  }
+  if (!handlers.length && /^(button|Button)$/.test(tag) && !/^(button|reset)$/.test(literal(attrValue(el, 'type')) ?? '')) {
+    // A button inside a form sends the form: show what the form does.
+    let up: ts.Node | undefined = el.parent
+    while (up && !ts.isSourceFile(up)) {
+      if (ts.isJsxElement(up) && /^(form|Form)$/.test(up.openingElement.tagName.getText(file.sf))) {
+        const submit = attrValue(up.openingElement, 'onSubmit')
+        if (submit?.initializer && ts.isJsxExpression(submit.initializer) && submit.initializer.expression) {
+          const steps = stepsFor(submit.initializer.expression, submit.pos)
+          if (steps.length) handlers.push({ event: 'When you click it, it sends the form', steps })
+        }
+        break
+      }
+      up = up.parent
+    }
   }
   return { file: file.rel, line: parsed.line, handlers, files: [...ctx.files] }
 }

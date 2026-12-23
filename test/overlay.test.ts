@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { tagJsx } from '../src/tag'
-import { inspect, describeKind, describeLabel, cardText, editorLink, mountOverlay, fixPrompt, askPrompt, renderExplanation, interactiveParts } from '../src/overlay'
+import { componentChain, inspect, describeKind, describeLabel, cardText, editorLink, mountOverlay, fixPrompt, askPrompt, renderExplanation, interactiveParts } from '../src/overlay'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = false
 
@@ -31,7 +31,8 @@ function renderApp(requireFrom: string, onPaid: (n: number) => void) {
   const App = new Function('React', 'memo', js + '\nreturn App')(React, React.memo)
   document.body.innerHTML = '<div id="root"></div>'
   const root = createRoot(document.getElementById('root'))
-  flushSync(() => root.render(React.createElement(App, { onPaid })))
+  // In a real app main.tsx renders <App />, which WhatsThis tags like any other component use.
+  flushSync(() => root.render(React.createElement(App, { onPaid, 'data-wt-loc': 'src/main.jsx:5:3' })))
   return { version: React.version as string, root }
 }
 
@@ -261,6 +262,22 @@ describe('keyboard and screen readers', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     expect(document.activeElement).toBe(button)
     overlay.destroy()
+  })
+})
+
+describe('component chain', () => {
+  it('keeps only your own components, not library wrappers like router internals', () => {
+    const named = (name: string) => Object.defineProperty(function () {}, 'name', { value: name })
+    const el = document.createElement('button')
+    ;(el as any).__reactFiber$test = {
+      type: 'button', memoizedProps: {},
+      return: { type: named('Button'), memoizedProps: { 'data-wt-loc': 'src/ProductCard.tsx:14:7' },
+        return: { type: named('ProductCard'), memoizedProps: { 'data-wt-loc': 'src/Home.tsx:20:9' },
+          return: { type: named('RenderedRoute'), memoizedProps: {},
+            return: { type: named('Home'), memoizedProps: { 'data-wt-loc': 'src/main.tsx:9:30' },
+              return: { type: named('Navigation'), memoizedProps: {}, return: null } } } } },
+    }
+    expect(componentChain(el)).toEqual(['Home', 'ProductCard', 'Button'])
   })
 })
 

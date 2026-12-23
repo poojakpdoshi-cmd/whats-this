@@ -9,8 +9,10 @@ let server: ViteDevServer
 let browser: Browser
 
 describe.skipIf(!hasBrowser)('the demo app in real Chromium', () => {
+  // Each test app gets its own Vite cache. Sharing one let two copies of React load
+  // ("Cannot read properties of null (reading 'useState')"), which only test runs can hit.
   beforeAll(async () => {
-    server = await createServer({ configFile: 'example/vite.config.ts', logLevel: 'silent', server: { port: PORT, host: '127.0.0.1', strictPort: true } })
+    server = await createServer({ configFile: 'example/vite.config.ts', cacheDir: 'node_modules/.vite-e2e-demo', logLevel: 'silent', server: { port: PORT, host: '127.0.0.1', strictPort: true } })
     await server.listen()
     browser = await launch()
   }, 60_000)
@@ -21,7 +23,8 @@ describe.skipIf(!hasBrowser)('the demo app in real Chromium', () => {
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://127.0.0.1:${PORT}` })
     const page = await ctx.newPage()
     const errors: string[] = []
-    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('pageerror', (e) => errors.push(`${e.message}\n${e.stack ?? ''}`))
+    page.on('console', (m) => { if (/vite|optimiz|reload/i.test(m.text())) errors.push(`console: ${m.text()}`) })
     await page.goto(URL)
     await page.waitForSelector('button.pay')
     return { page, errors, close: () => ctx.close() }
@@ -51,7 +54,7 @@ describe.skipIf(!hasBrowser)('the demo app in real Chromium', () => {
     expect(order).toEqual(['This is a button that says "Pay now (Rs 140)"', 'When you click it:', 'Where the data goes:', 'What could break:', 'details'])
     expect(await shadow(page, `root.querySelector('.plain').innerText`)).toContain('It goes to your server at /api/orders.')
     expect(await shadow(page, `root.querySelector('.hint')`)).toBeNull() // the tip doesn't cover the card
-    expect(errors, errors.join('\n')).toEqual([])
+    expect(errors.filter((e) => !e.startsWith('console: [vite] connect')), errors.join('\n')).toEqual([])
     await close()
   }, 30_000)
 

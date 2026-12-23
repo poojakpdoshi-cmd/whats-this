@@ -55,8 +55,7 @@ describe('npx whats-this doctor', () => {
 
   it('runs from the command line', () => {
     const repo = fileURLToPath(new URL('..', import.meta.url))
-    execSync('npx tsc -p tsconfig.json', { cwd: repo })
-    let out = ''
+      let out = ''
     try { execSync(`node ${repo}/dist/cli.js doctor`, { cwd: project({}), env: { ...process.env, ...noModel } }) } catch (e: any) { out = e.stdout.toString() }
     expect(out).toContain("✗ There's no package.json here.")
     expect(out).toContain('1 thing to fix before WhatsThis works.')

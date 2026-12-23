@@ -9,6 +9,23 @@ export interface TagOptions {
   root: string
   /** Attribute name to write. Default: data-wt-loc */
   attribute?: string
+  /** Also tag components like <Button> (default true). Most pass the attribute down to the page. */
+  components?: boolean
+}
+
+// React's own building blocks warn or do nothing with extra props, so they are left alone.
+const SKIP = new Set(['Fragment', 'StrictMode', 'Suspense', 'Profiler', 'Routes', 'Route', 'Outlet', 'Navigate'])
+
+function tagKind(name: any): 'host' | 'component' | null {
+  if (name.type === 'JSXIdentifier') {
+    if (/^[a-z]/.test(name.name)) return 'host'
+    return SKIP.has(name.name) || /(Provider|Consumer|Context)$/.test(name.name) ? null : 'component'
+  }
+  if (name.type === 'JSXMemberExpression') {
+    const last = name.property?.name ?? ''
+    return SKIP.has(last) || /^(Provider|Consumer)$/.test(last) ? null : 'component'
+  }
+  return null // namespaced names like <svg:rect>
 }
 
 export interface TagResult {
@@ -28,10 +45,10 @@ export function isJsxFile(id: string): boolean {
 }
 
 /**
- * Adds data-wt-loc="file:line:column" to every host element (div, button,
- * form, ...) in a JSX/TSX module. Components (<Button>), member tags
- * (<motion.div>) and fragments are left alone because they may not pass
- * unknown props down to the DOM. Returns null when nothing changed.
+ * Adds data-wt-loc="file:line:column" to every element (div, button, form,
+ * ...) and component (<Button>, <motion.div>) in a JSX/TSX module. React's
+ * own building blocks (Fragment, Suspense, providers, routes) are left alone.
+ * Returns null when nothing changed.
  */
 export function tagJsx(code: string, id: string, options: TagOptions): TagResult | null {
   const file = id.split('?')[0]
@@ -59,11 +76,15 @@ export function tagJsx(code: string, id: string, options: TagOptions): TagResult
     if (!node || typeof node.type !== 'string') return
     if (node.type === 'JSXOpeningElement') {
       const name = node.name
-      const isHost = name.type === 'JSXIdentifier' && /^[a-z]/.test(name.name)
+      const kind = tagKind(name)
+      const wanted = kind === 'host' || (kind === 'component' && options.components !== false)
       const already = node.attributes.some(
         (a: any) => a.type === 'JSXAttribute' && a.name?.name === attribute,
       )
-      if (isHost && !already && node.loc) {
+      // The tag goes right after the name, before any {...props}. So when a component like
+      // <Button> passes its props down, the place where *you* used <Button> wins: that is
+      // where your onClick lives.
+      if (wanted && !already && node.loc) {
         const { line, column } = node.loc.start
         s.appendLeft(name.end, ` ${attribute}="${rel}:${line}:${column + 1}"`)
         count++

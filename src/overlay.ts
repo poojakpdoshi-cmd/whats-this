@@ -106,16 +106,24 @@ function componentName(type: any): string | null {
   return type.displayName || componentName(type.type) || componentName(type.render) || null
 }
 
-/** Components from the outermost to the one that drew this element, e.g. ["App", "PayButton"]. */
-export function componentChain(el: Element): string[] {
-  const names: string[] = []
+/**
+ * Components from the outermost to the one that drew this element, e.g. ["App", "PayButton"].
+ * Only parts of *your* code: WhatsThis tags each place you used a component, so library
+ * internals (router wrappers and the like) have no tag and are left out. At most the 4 closest.
+ */
+export function componentChain(el: Element, attribute = 'data-wt-loc'): string[] {
+  const all: string[] = []
+  const yours: string[] = []
   let fiber = fiberOf(el)
   while (fiber) {
     const name = componentName(fiber.type)
-    if (name && names[0] !== name) names.unshift(name)
+    if (name && all[0] !== name) {
+      all.unshift(name)
+      if (fiber.memoizedProps && attribute in fiber.memoizedProps && yours[0] !== name) yours.unshift(name)
+    }
     fiber = fiber.return
   }
-  return names
+  return (yours.length ? yours : all).slice(-4)
 }
 
 /** Event handlers React attached to this element, e.g. [{ event: "you click it", handler: "pay" }]. */
@@ -138,7 +146,7 @@ export function inspect(target: Element, attribute = 'data-wt-loc'): ClickInfo |
     element, location,
     kind: describeKind(element),
     label: describeLabel(element),
-    components: componentChain(element),
+    components: componentChain(element, attribute),
     actions: elementActions(element),
   }
 }
