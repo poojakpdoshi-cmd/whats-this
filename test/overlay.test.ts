@@ -155,8 +155,8 @@ describe('plain-words explanation in the card', () => {
     expect(shadow.querySelector('.plain')!.textContent).toContain('WhatsThis can send the code behind it to Anthropic (claude-haiku-4-5), with your key. Passwords and keys it finds are hidden first.')
     expect(fetchMock).toHaveBeenCalledTimes(1) // only the config, no code sent yet
     ;(shadow.querySelector('.plain button') as HTMLButtonElement).click()
-    await vi.waitFor(() => expect(shadow.querySelector('.plain .summary')?.textContent).toBe('This is the button that pays for your cart.'))
-    const text = shadow.querySelector('.plain')!.textContent!
+    await vi.waitFor(() => expect(shadow.querySelector('.plain-summary .summary')?.textContent).toBe('This is the button that pays for your cart.'))
+    const text = shadow.querySelector('.card')!.textContent!
     expect(text).toContain('Where the data goes:Your cart total goes to /api/orders.')
     expect(text).toContain('What could break:Tapping twice can create two orders.')
     expect(text).toContain('Sent: App.tsx, orders.ts.')
@@ -166,7 +166,7 @@ describe('plain-words explanation in the card', () => {
     // Next time it doesn't ask again.
     const again = mountOverlay(opts)
     again.open(inspect(document.querySelector('button')!)!)
-    await vi.waitFor(() => expect(again.host.shadowRoot!.querySelector('.plain .summary')).not.toBeNull())
+    await vi.waitFor(() => expect(again.host.shadowRoot!.querySelector('.plain-summary .summary')).not.toBeNull())
     again.destroy()
     vi.unstubAllGlobals()
   })
@@ -177,7 +177,7 @@ describe('plain-words explanation in the card', () => {
     vi.stubGlobal('fetch', routes({ mode: 'local', provider: 'ollama', sendsCode: false, label: 'qwen2.5-coder:7b on this computer' }))
     const overlay = mountOverlay(opts)
     overlay.open(inspect(document.querySelector('button')!)!)
-    await vi.waitFor(() => expect(overlay.host.shadowRoot!.querySelector('.plain .summary')).not.toBeNull())
+    await vi.waitFor(() => expect(overlay.host.shadowRoot!.querySelector('.plain-summary .summary')).not.toBeNull())
     overlay.destroy()
     vi.unstubAllGlobals()
   })

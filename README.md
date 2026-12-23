@@ -118,6 +118,7 @@ Open the page, hold Alt and click **Pay now**. Press **Do it for real and watch*
 ```sh
 npm install
 npm test           # unit tests, overlay tests on React 18 + 19 (jsdom), Vite dev and build tests
+WT_CHROMIUM=/path/to/chrome npm run test:e2e   # the demo app driven in a real Chromium
 npm run dev:example
 ```
 

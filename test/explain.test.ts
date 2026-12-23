@@ -101,8 +101,8 @@ describe('the no-model card', () => {
 
   it('builds a full card from the facts alone', () => {
     const ex = factsOnly(facts, payTrace(), example)
-    expect(ex.summary).toBe('This is a button that says "Pay now (Rs 140)". When you click it, 3 things happen, including a trip to a server or database.')
-    expect(ex.dataGoesTo).toBe('Sends data to a server: POST /api/orders')
+    expect(ex.summary).toBe('') // the card's title and step list already say this
+    expect(ex.dataGoesTo).toBe('It goes to your server at /api/orders.')
     expect(ex.by).toBe('WhatsThis, from your code (no AI model)')
     expect(ex.sentFiles).toEqual([])
   })

@@ -176,18 +176,20 @@ export function riskChecks(root: string, trace: TraceResult): string[] {
   return risks
 }
 
+function listWords(items: string[]): string {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
 export function factsOnly(facts: ElementFacts, trace: TraceResult | null, root: string, live: string[] = []): Explanation {
   const steps = trace?.handlers.flatMap((h) => h.steps.filter((s) => s.depth === 0).map((s) => s.text)) ?? []
-  const places = trace?.handlers.flatMap((h) => h.steps).filter((s) => ['network', 'database', 'storage'].includes(s.kind)).map((s) => s.text.replace(/^(It|That) /, '')) ?? []
-  const what = facts.label ? `${facts.kind} that says "${facts.label}"` : facts.kind
-  const first = trace?.handlers[0]
-  const summary = first
-    ? `This is ${what}. ${first.event}, ${steps.length} thing${steps.length === 1 ? '' : 's'} happen${steps.length === 1 ? 's' : ''}${places.length ? ', including a trip to a server or database' : ''}.`
-    : `This is ${what}. It shows information and nothing runs when you click it.`
+  const places = [...new Set(trace?.handlers.flatMap((h) => h.steps).map((s) => s.where).filter((w): w is string => !!w) ?? [])]
+  // No AI: the card's title already says what it is and the step list says what happens,
+  // so a made-up summary would only repeat them.
+  const summary = ''
   return {
     summary,
     steps: steps.slice(0, 6),
-    dataGoesTo: places.length ? places.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ') : live.find((l) => l.startsWith('•'))?.slice(2) ?? null,
+    dataGoesTo: places.length ? `It goes to ${listWords(places)}.` : live.find((l) => l.startsWith('•'))?.slice(2) ?? null,
     couldBreak: trace ? riskChecks(root, trace) : [],
     by: 'WhatsThis, from your code (no AI model)',
     sentFiles: [],

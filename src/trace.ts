@@ -13,6 +13,8 @@ export interface TraceStep {
   text: string
   /** 0 = done by the handler itself, 1 = done by a function it calls */
   depth: number
+  /** For data that leaves the page: where it goes, in plain words ("your server at /api/orders"). */
+  where?: string
   file?: string
   line?: number
 }
@@ -157,6 +159,13 @@ function methodOf(sf: ts.SourceFile, opts?: ts.Expression): string {
   return 'GET'
 }
 
+/** "your server at /api/orders", or "api.stripe.com, a service outside your app". */
+export function whereFor(url: string): string {
+  const m = /^https?:\/\/([^/]+)/.exec(url)
+  if (m) return `${m[1]}, a service outside your app`
+  return url.startsWith('/') || url.startsWith('.') ? `your server at ${url}` : 'a server'
+}
+
 function networkText(method: string, url: string, depth: number): string {
   const who = depth ? 'That' : 'It'
   return method === 'GET' ? `${who} asks a server for data: GET ${url}` : `${who} sends data to a server: ${method} ${url}`
@@ -182,7 +191,7 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
       const text = callee.getText(sf)
       if (ts.isIdentifier(callee)) {
         const name = callee.text
-        if (name === 'fetch') push({ kind: 'network', depth, text: networkText(methodOf(sf, node.arguments[1]), stringArg(sf, node.arguments[0]), depth) })
+        if (name === 'fetch') { const url = stringArg(sf, node.arguments[0]); push({ kind: 'network', depth, where: whereFor(url), text: networkText(methodOf(sf, node.arguments[1]), url, depth) }) }
         else if (scope.setters.has(name)) { if (!depth) push({ kind: 'state', depth, text: `It updates what you see on screen by changing "${scope.setters.get(name)}".` }) }
         else if (/^(alert|confirm|prompt)$/.test(name)) push({ kind: 'popup', depth, text: `${who} shows a pop-up message.` })
         else if (name === 'navigate') push({ kind: 'navigate', depth, text: `${who} takes you to another page: ${stringArg(sf, node.arguments[0])}` })
@@ -219,12 +228,13 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
         if (/^(local|session)Storage$/.test(obj)) {
           const what = stringArg(sf, node.arguments[0])
           const verb = prop === 'setItem' ? 'saves' : prop === 'removeItem' ? 'removes' : 'reads'
-          push({ kind: 'storage', depth, text: `${who} ${verb} "${what}" in this browser's storage.` })
+          push({ kind: 'storage', depth, where: `this browser's own storage (under "${what}")`, text: `${who} ${verb} "${what}" in this browser's storage.` })
         } else if (/^(axios|api|http|client)$/.test(obj) && /^(get|post|put|patch|delete)$/.test(prop)) {
-          push({ kind: 'network', depth, text: networkText(prop.toUpperCase(), stringArg(sf, node.arguments[0]), depth) })
+          const url = stringArg(sf, node.arguments[0])
+          push({ kind: 'network', depth, where: whereFor(url), text: networkText(prop.toUpperCase(), url, depth) })
         } else if (prop in DB_WORDS && text.includes('.from(')) {
           const m = /\.from\(\s*['"`]([^'"`]+)['"`]/.exec(text)
-          push({ kind: 'database', depth, text: `${who} ${DB_WORDS[prop]} the "${m?.[1] ?? 'a'}" table in your database.` })
+          push({ kind: 'database', depth, where: `the "${m?.[1] ?? 'a'}" table in your database`, text: `${who} ${DB_WORDS[prop]} the "${m?.[1] ?? 'a'}" table in your database.` })
         } else if (/^(router|history)$/.test(obj) && /^(push|replace)$/.test(prop)) {
           push({ kind: 'navigate', depth, text: `${who} takes you to another page: ${stringArg(sf, node.arguments[0])}` })
         } else if (prop === 'preventDefault' && !depth) {

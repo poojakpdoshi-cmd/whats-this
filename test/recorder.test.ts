@@ -116,6 +116,12 @@ describe('"Do it for real" in the card', () => {
     expect(live).toMatch(/POST \/api\/cart: the server answered OK \(200\)/)
     expect(live).toContain('The screen changed in one place: a piece of text (Cart.jsx, line 4).')
     expect(document.querySelector('span')!.textContent).toBe('1 items')
+    // Regression: the button used to be wiped out with the old results, so "Do it again" did nothing.
+    expect(run.isConnected).toBe(true)
+    run.click()
+    await vi.waitFor(() => expect(document.querySelector('span')!.textContent).toBe('2 items'), { timeout: 3000 })
+    await vi.waitFor(() => expect(run.textContent).toBe('Do it again'), { timeout: 3000 })
+    expect(shadow.querySelectorAll('.live h3')).toHaveLength(1)
     overlay.destroy()
   })
 

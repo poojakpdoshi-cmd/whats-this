@@ -103,6 +103,16 @@ describe('traceElement', () => {
   })
 })
 
+describe('where data goes', () => {
+  it('says plainly where each kind of data ends up', async () => {
+    const { whereFor } = await import('../src/trace')
+    expect(whereFor('/api/orders')).toBe('your server at /api/orders')
+    expect(whereFor('https://api.stripe.com/v1/charges')).toBe('api.stripe.com, a service outside your app')
+    const t = traceElement(root, 'src/Notes.tsx:15:5')!
+    expect(t.handlers[0].steps.map((s) => s.where).filter(Boolean)).toEqual(['the "notes" table in your database', `this browser's own storage (under "lastNote")`])
+  })
+})
+
 describe('tourLine', () => {
   it('picks the most telling thing each part does', () => {
     expect(tourLine(example, 'src/App.tsx:20:5')).toBe('When you click it, it sends data to a server: POST /api/orders')

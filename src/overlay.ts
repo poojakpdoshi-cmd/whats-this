@@ -171,7 +171,7 @@ const CSS = `
 :host { all: initial; }
 .box { position: fixed; pointer-events: none; border: 2px solid #2f6feb; background: rgba(47,111,235,.08); border-radius: 4px; z-index: 2147483646; display: none; }
 .tag { position: fixed; pointer-events: none; z-index: 2147483647; font: 12px/1.3 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 3px 7px; border-radius: 4px; display: none; white-space: nowrap; }
-.card { position: fixed; right: 16px; bottom: 16px; width: min(380px, calc(100vw - 32px)); z-index: 2147483647; font: 14px/1.5 system-ui, sans-serif; color: #1f2328; background: #fff; border: 1px solid #d0d7de; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 14px 16px; display: none; }
+.card { position: fixed; right: 16px; bottom: 16px; width: min(400px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; z-index: 2147483647; font: 14px/1.5 system-ui, sans-serif; color: #1f2328; background: #fff; border: 1px solid #d0d7de; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 14px 16px; display: none; }
 .card h2 { font-size: 15px; margin: 0 28px 8px 0; }
 .card p { margin: 0 0 6px; }
 .card .muted { color: #59636e; font-size: 12px; margin-top: 10px; }
@@ -195,7 +195,18 @@ const CSS = `
 .tour li { margin: 0 0 8px; }
 .tour-item { font: inherit; font-weight: 600; background: none; border: 0; padding: 0; color: #2f6feb; cursor: pointer; text-align: left; }
 .tour-line { color: #59636e; font-size: 13px; }
+.details { margin-top: 10px; padding-top: 8px; border-top: 1px solid #d0d7de; font-size: 13px; color: #59636e; }
+.details p { margin: 0 0 4px; }
+.footer { font-size: 13px; }
+.live { margin-top: 4px; }
 .hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 14px; border-radius: 20px; }
+@media (prefers-color-scheme: dark) {
+  .card, .tour { background: #161b22; color: #e6edf3; border-color: #30363d; }
+  .card .muted, .details, .tour-line, .steps li.inner, .close { color: #9da7b3; }
+  .details { border-top-color: #30363d; }
+  .card a, .tour-item { color: #6ea8fe; }
+  .copy { background: #21262d; color: #e6edf3; border-color: #30363d; }
+}
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
 `
 
@@ -233,6 +244,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
 
   let openCount = 0
   let lastFocus: HTMLElement | null = null
+  let hint: HTMLElement | null = null
   const rememberClick = (info: ClickInfo, live: string[] = []) => {
     if (!options.clickUrl) return
     fetch(options.clickUrl, {
@@ -244,7 +256,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   let config: Promise<ModelConfigLike | null> | null = null
   const getConfig = () => (config ??= fetch(options.configUrl!, { headers: { 'x-whats-this': '1' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null))
 
-  const explainInto = async (target: HTMLElement, info: ClickInfo, current: () => boolean) => {
+  const explainInto = async (target: HTMLElement, info: ClickInfo, current: () => boolean, slots?: ExplanationSlots) => {
     const cfg = await getConfig()
     if (!current()) return
     const go = async () => {
@@ -256,7 +268,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
           body: JSON.stringify({ loc: `${info.location.file}:${info.location.line}:${info.location.column}`, facts: { kind: info.kind, label: info.label, components: info.components } }),
         })
         if (!current()) return
-        renderExplanation(target, res.ok ? await res.json() : null, info)
+        renderExplanation(target, res.ok ? await res.json() : null, info, slots)
       } catch { if (current()) target.textContent = '' }
     }
     const consentKey = `whats-this:consent:${cfg?.provider ?? ''}`
@@ -277,28 +289,43 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     open(info) {
       const opened = ++openCount
       rememberClick(info)
+      hint?.remove()
       const { title, lines } = cardText(info)
       body.textContent = ''
+      const section = (cls: string) => { const d = document.createElement('div'); d.className = cls; body.appendChild(d); return d }
+      // Order: what it is, what it's for, what happens, where data goes, what could break,
+      // try it for real, then where the code lives. The most useful things come first.
       const h = document.createElement('h2'); h.textContent = title; body.appendChild(h)
+      const summary = section('plain-summary')
+      const actions = section('actions')
       for (const line of lines) {
-        const p = document.createElement('p'); p.textContent = line
-        if (line.startsWith('When ')) p.className = 'action'
-        body.appendChild(p)
+        if (!line.startsWith('When ') && !line.startsWith('It only shows')) continue
+        const p = document.createElement('p'); p.textContent = line; p.className = 'action'; actions.appendChild(p)
+      }
+      const steps = section('steps')
+      const plain = section('plain')
+      const live = canRunForReal(info) ? section('live') : null
+      const details = section('details')
+      const footer = section('footer')
+
+      // Where the code lives: small print at the bottom.
+      for (const line of lines) {
+        if (line.startsWith('When ') || line.startsWith('It only shows')) continue
+        const p = document.createElement('p'); p.textContent = line; details.appendChild(p)
       }
       const link = document.createElement('a')
       link.href = editorLink(options.root, info.location); link.textContent = 'Open this line in VS Code'
-      const p = document.createElement('p'); p.appendChild(link); body.appendChild(p)
-      const plain = document.createElement('div'); plain.className = 'plain'; body.insertBefore(plain, body.children[1] ?? null)
+      const lp = document.createElement('p'); lp.appendChild(link); details.appendChild(lp)
+
       if (options.explainUrl && options.configUrl) {
-        explainInto(plain, info, () => opened === openCount)
+        explainInto(plain, info, () => opened === openCount, { summary, footer })
       }
-      const steps = document.createElement('div'); steps.className = 'steps'; body.appendChild(steps)
-      if (canRunForReal(info)) {
-        const live = document.createElement('div'); live.className = 'live'
+      if (live) {
         const run = document.createElement('button'); run.className = 'run'; run.type = 'button'
         run.textContent = 'Do it for real and watch'
         const warn = document.createElement('p'); warn.className = 'muted'
         warn.textContent = 'This works like a normal click, so it may save data or call your server.'
+        const results = document.createElement('div'); results.className = 'results'
         run.addEventListener('click', () => {
           run.disabled = true; run.textContent = 'Watching...'
           record(() => doAction(info.element), {
@@ -306,28 +333,28 @@ export function mountOverlay(options: OverlayOptions): Overlay {
             ignorePrefix: options.traceUrl ? options.traceUrl.split('/').slice(0, 2).join('/') : undefined,
             describe: describeKind,
           }).then((rec) => {
-            live.textContent = ''
-            const h = document.createElement('h3'); h.textContent = 'What really happened:'; live.appendChild(h)
-            const lines = summarize(rec)
-            for (const line of lines) { const p = document.createElement('p'); p.textContent = line; live.appendChild(p) }
-            rememberClick(info, lines)
+            results.textContent = ''
+            const h3 = document.createElement('h3'); h3.textContent = 'What really happened:'; results.appendChild(h3)
+            const out = summarize(rec)
+            for (const line of out) { const p = document.createElement('p'); p.textContent = line; results.appendChild(p) }
+            rememberClick(info, out)
             run.disabled = false; run.textContent = 'Do it again'
           })
         })
-        live.append(run, warn)
-        body.appendChild(live)
+        live.append(run, warn, results)
       }
       card.style.display = 'block'
+      card.scrollTop = 0
       lastFocus = document.activeElement as HTMLElement | null
-      card.setAttribute('tabindex', '-1'); card.focus?.()
+      card.setAttribute('tabindex', '-1'); card.focus?.({ preventScroll: true })
       if (options.traceUrl) {
         steps.textContent = 'Reading the code behind it...'
         loadTrace(options.traceUrl, info.location)
           .then((trace) => {
             if (opened !== openCount) return
-            renderTrace(steps, trace)
+            renderTrace(steps, trace, details)
             // The step list says the same thing in more detail, so drop the short version.
-            if (trace?.handlers.length) body.querySelectorAll('p.action').forEach((n) => n.remove())
+            if (trace?.handlers.length) actions.textContent = ''
           })
           .catch(() => { if (opened === openCount) steps.textContent = '' })
       }
@@ -409,10 +436,10 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   window.addEventListener('keyup', onKeyUp, true)
 
   if (options.hint !== false && !safeGet('whats-this:hinted')) {
-    const hint = document.createElement('div'); hint.className = 'hint'
+    hint = document.createElement('div'); hint.className = 'hint'
     hint.textContent = 'WhatsThis is on: hold Alt (Option on Mac) and click anything to learn what it is. Alt + Shift + W lists everything on the page.'
     shadow.appendChild(hint)
-    setTimeout(() => hint.remove(), 6000)
+    setTimeout(() => hint?.remove(), 6000)
     safeSet('whats-this:hinted', '1')
   }
   return overlay
@@ -458,11 +485,17 @@ export function doAction(el: Element): void {
 }
 
 /** "In plain words", "Where the data goes" and "What could break". */
-export function renderExplanation(target: HTMLElement, ex: ExplanationLike | null, info?: ClickInfo): void {
+export interface ExplanationSlots { summary?: HTMLElement; footer?: HTMLElement }
+
+export function renderExplanation(target: HTMLElement, ex: ExplanationLike | null, info?: ClickInfo, slots: ExplanationSlots = {}): void {
   target.textContent = ''
+  if (slots.summary) slots.summary.textContent = ''
+  if (slots.footer) slots.footer.textContent = ''
   if (!ex) return
-  const summary = document.createElement('p'); summary.className = 'summary'; summary.textContent = ex.summary
-  target.appendChild(summary)
+  if (ex.summary) {
+    const summary = document.createElement('p'); summary.className = 'summary'; summary.textContent = ex.summary
+    ;(slots.summary ?? target).appendChild(summary)
+  }
   if (ex.dataGoesTo) {
     const h = document.createElement('h3'); h.textContent = 'Where the data goes:'
     const p = document.createElement('p'); p.textContent = ex.dataGoesTo
@@ -479,14 +512,15 @@ export function renderExplanation(target: HTMLElement, ex: ExplanationLike | nul
     }
     target.append(h, ul)
   }
+  const foot = slots.footer ?? target
   if (info) {
     const p = document.createElement('p')
     p.appendChild(copyButton('Copy a question for your AI', () => askPrompt(info, files)))
-    target.appendChild(p)
+    foot.appendChild(p)
   }
   const by = document.createElement('p'); by.className = 'muted'
   by.textContent = `Explained by ${ex.by}.` + (ex.sentFiles.length ? ` Sent: ${ex.sentFiles.map((f) => f.split('/').pop()).join(', ')}.` : '') + (ex.note ? ` ${ex.note}` : '')
-  target.appendChild(by)
+  foot.appendChild(by)
 }
 
 const whatYouClicked = (info: ClickInfo) =>
@@ -545,7 +579,7 @@ export async function loadTrace(url: string, loc: SourceLocation): Promise<Trace
 }
 
 /** Shows "When you click it" with numbered steps. Steps done by a called function are indented. */
-export function renderTrace(target: HTMLElement, trace: TraceLike | null): void {
+export function renderTrace(target: HTMLElement, trace: TraceLike | null, filesInto?: HTMLElement): void {
   target.textContent = ''
   if (!trace || !trace.handlers.length) return
   for (const h of trace.handlers) {
@@ -561,7 +595,7 @@ export function renderTrace(target: HTMLElement, trace: TraceLike | null): void 
   if (trace.files.length > 1) {
     const p = document.createElement('p')
     p.textContent = `Files involved: ${trace.files.map((f) => f.split('/').pop()).join(', ')}`
-    target.appendChild(p)
+    ;(filesInto ?? target).appendChild(p)
   }
 }
 
