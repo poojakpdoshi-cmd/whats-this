@@ -67,6 +67,13 @@ describe('a realistic AI-built shop', () => {
     ]])
   })
 
+  it('warns that the sign-up form can be sent twice, but sees that it checks the answer', () => {
+    const risks = riskChecks(root, traceElement(root, loc('src/components/SignupDialog.tsx', '<Button type="submit"'))!)
+    expect(risks[0]).toMatch(/^You can tap it again while it's still working/)
+    expect(risks).toContain('If the server fails, nothing tells the person using your app. The app may just look stuck.')
+    expect(risks.some((r) => r.includes("doesn't check whether the server said yes"))).toBe(false) // it checks res.ok
+  })
+
   it('does not warn about double taps for a quick, local action', () => {
     expect(riskChecks(root, traceElement(root, loc('src/components/ProductCard.tsx', '<Button className="add"'))!)).toEqual([])
   })

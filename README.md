@@ -2,7 +2,9 @@
 
 Click anything in your running app and learn, in plain words, the code behind it: what it does, which files and functions run, where the data goes, and what could break.
 
-> Status: milestone 12. Tested in real Chromium on the demo and on a shop like the ones AI app builders make. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+![The WhatsThis card for an "Add to cart" button](docs/card-shop.png)
+
+> Status: milestone 13. Tested in real Chromium on the demo and on a shop like the ones AI app builders make. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
 
 ## Install (React + Vite)
 
@@ -104,7 +106,7 @@ Turn component tagging off with `whatsThis({ components: false })` if a componen
 
 WhatsThis reads your code to find the steps. It spots server calls (`fetch`, axios), Supabase tables, browser storage, page changes, screen updates (`useState`) and functions from your other files. Nothing is sent anywhere: the steps come from your own dev server.
 - **Open this line in VS Code** jumps straight to the code. **Esc** closes the card.
-- **Alt + Shift + W** opens a page tour: a list of everything on the page you can click or type in, with one line on what each does. Pick one to open its card.
+- **Alt + Shift + W** opens a page tour ([screenshot](docs/page-tour.png)): a list of everything on the page you can click or type in, with one line on what each does. Pick one to open its card.
 
 Options: `whatsThis({ overlay: false })` keeps only the tags, `whatsThis({ hint: false })` hides the first-time tip.
 

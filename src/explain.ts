@@ -161,7 +161,7 @@ export function riskChecks(root: string, trace: TraceResult): string[] {
   const { code } = gatherCode(root, trace, 50000)
   const raw = trace.files.map((f) => { const p = safeProjectPath(root, f); try { return p ? fs.readFileSync(p, 'utf8') : '' } catch { return '' } }).join('\n')
 
-  if (talksToServer && trace.handlers.some((h) => h.event === 'When you click it') && !/\bdisabled\s*=/.test(elementLine) && !/\bdisabled\s*=/.test(code)) {
+  if (talksToServer && trace.handlers.some((h) => /^When you (click|submit) it/.test(h.event)) && !/\bdisabled\s*=/.test(elementLine) && !/\bdisabled\s*=/.test(code)) {
     risks.push("You can tap it again while it's still working, so it may run twice (for example, two orders). Turning the button off while it works fixes this.")
   }
   if (talksToServer && !/\btry\s*\{|\.catch\(/.test(code)) {
