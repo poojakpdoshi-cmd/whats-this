@@ -4,7 +4,7 @@ Click anything in your running app and learn, in plain words, the code behind it
 
 ![The WhatsThis card for an "Add to cart" button](docs/card-shop.png)
 
-> Status: milestone 15, not yet published. Tested in real Chromium on the demo app and on a shop built the way AI app builders write apps.
+> Status: milestone 16, not yet published. Tested in real Chromium on the demo app and on a shop built the way AI app builders write apps.
 
 ## Install (React + Vite)
 

@@ -17,6 +17,8 @@ export interface TraceStep {
   where?: string
   /** The function this step runs, shown with its file and line in the card's small print. */
   fn?: string
+  /** For screen changes: which piece of state changes. */
+  state?: string
   file?: string
   line?: number
 }
@@ -38,6 +40,8 @@ const EVENTS: Record<string, string> = {
   onClick: 'When you click it', onSubmit: 'When you submit it', onChange: 'When you change it',
   onInput: 'When you type in it', onKeyDown: 'When you press a key in it', onBlur: 'When you leave it',
   onFocus: 'When you select it', onDoubleClick: 'When you double-click it',
+  onCheckedChange: 'When you switch it on or off', onValueChange: 'When you pick a value', onOpenChange: 'When it opens or closes',
+  onSelect: 'When you pick it', onPointerDown: 'When you press it', onMouseDown: 'When you press it',
 }
 
 
@@ -216,9 +220,10 @@ export function stateText(name: string, who = 'It'): string {
   if (/load|pending|paying|submitting|saving|sending|busy|fetching|working/.test(n)) return `${who} shows that it's working, like a "Loading..." label ("${name}").`
   if (/error|fail|invalid/.test(n)) return `${who} shows or clears an error message ("${name}").`
   if (/done|success|sent|submitted|saved|complete|thank/.test(n)) return `${who} shows that it worked, like a thank-you message ("${name}").`
-  if (/^(text|email|value|input|query|search|name|password|message|title|note)/.test(n)) return `${who} keeps what you typed ("${name}").`
+  if (/^(text|email|value|input|query|search|name|password|message|title|note|draft)/.test(n) || /^new[A-Z]/.test(name)) return `${who} keeps what you typed ("${name}").`
   if (/count|total|qty|quantity|amount|score|page|step|index/.test(n)) return `${who} changes a number shown on the page ("${name}").`
-  if (/s$|list|items|data|cart|results/.test(n)) return `${who} changes the "${name}" list you see on the page.`
+  if (/^(is|has|show|can|should)[A-Z_]/.test(name) || /enabled$|active$|mode$/.test(n)) return `${who} turns "${name}" on or off, and the page updates to match.`
+  if (/(list|items|data|cart|results)$/.test(n) || (/[a-z][^su]s$/.test(n) && !/(progress|status|address|focus|access|class|bonus|canvas)$/.test(n))) return `${who} changes the "${name}" list you see on the page.`
   return `${who} changes "${name}", and the page updates to match.`
 }
 
@@ -248,7 +253,11 @@ interface Ctx {
 function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, depth: number): TraceStep[] {
   const steps: TraceStep[] = []
   const sf = file.sf
-  const push = (s: TraceStep) => { if (!steps.some((x) => x.text === s.text)) steps.push(s) }
+  // One line per thing: the same screen change done by a called function isn't repeated.
+  const push = (s: TraceStep) => {
+    if (steps.some((x) => x.text === s.text || (s.state && x.state === s.state))) return
+    steps.push(s)
+  }
   const who = depth ? 'That' : 'It'
 
   const visit = (node: ts.Node) => {
@@ -258,11 +267,17 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
       if (ts.isIdentifier(callee)) {
         const name = callee.text
         if (name === 'fetch') { const url = stringArg(sf, node.arguments[0]); push({ kind: 'network', depth, where: whereFor(url), text: networkText(methodOf(sf, node.arguments[1]), url, depth) }) }
-        else if (scope.setters.has(name)) push({ kind: 'state', depth, text: stateText(scope.setters.get(name)!, who) })
+        else if (name === 'toast') push({ kind: 'popup', depth, text: `${who} shows a short message on the screen (a "toast").` })
+        else if (name === 'setTheme') push({ kind: 'state', depth, state: 'theme', text: `${who} switches the color theme (light or dark).` })
+        else if (scope.setters.has(name)) push({ kind: 'state', depth, state: scope.setters.get(name), text: stateText(scope.setters.get(name)!, who) })
         else if (name === 'set' && scope.params.has('set')) push({ kind: 'state', depth, text: `${who} updates data shared across your app, so every part of the page that shows it changes too.` })
         else if (scope.hooks.has(name) && !depth) {
           const ref = scope.hooks.get(name)!
           const r = resolveHook(ctx, file, scope, ref, ref.prop)
+          const pkg = scope.imports.get(ref.hook)?.spec
+          if (!r && pkg && !pkg.startsWith('.') && !pkg.startsWith('@/') && !pkg.startsWith('~/')) {
+            push({ kind: 'package', depth, text: `It runs "${name}" from the "${pkg}" package.` })
+          }
           if (r && !ctx.seen.has(r.fn)) {
             ctx.seen.add(r.fn); ctx.files.add(r.info.rel)
             push({ kind: 'call', depth, fn: name, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `It runs "${name}", code that other parts of your app share.` })
@@ -301,7 +316,9 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
       } else if (ts.isPropertyAccessExpression(callee)) {
         const obj = callee.expression.getText(sf)
         const prop = callee.name.text
-        if (scope.hookObjects.has(obj) && !depth) {
+        if (obj === 'toast' && /^(success|error|info|warning|message|loading|promise)$/.test(prop)) {
+          push({ kind: 'popup', depth, text: `${who} shows a short message on the screen (a "toast").` })
+        } else if (scope.hookObjects.has(obj) && !depth) {
           const ref = scope.hookObjects.get(obj)!
           const r = resolveHook(ctx, file, scope, ref, prop)
           if (r && !ctx.seen.has(r.fn)) {
@@ -371,9 +388,15 @@ function resolveHook(ctx: Ctx, file: FileInfo, scope: Scope, ref: HookRef, prop:
   } else if (scope.functions.has(source) || file.sf.text.includes(source)) {
     info = file
   }
-  if (!info) return null
-  const fn = findNamedFunction(info.sf, prop)
-  return fn ? { info, scope: info === file ? scope : scan(info.sf), fn } : null
+  // Follow re-exports like components/ui/use-toast.ts -> hooks/use-toast.ts (two hops at most).
+  for (let hop = 0; info && hop < 3; hop++) {
+    const fn = findNamedFunction(info.sf, prop)
+    if (fn) return { info, scope: info === file ? scope : scan(info.sf), fn }
+    const next = scan(info.sf).imports.get(prop) ?? scan(info.sf).imports.get(source)
+    const target = next ? resolveModule(ctx.root, info.abs, next.spec) : null
+    info = target ? readSource(ctx.root, target) : null
+  }
+  return null
 }
 
 function findExport(sf: ts.SourceFile, scope: Scope, name: string): FnNode | null {
@@ -476,7 +499,9 @@ export function traceElement(root: string, loc: string): TraceResult | null {
     const name = attr.name.getText(file.sf)
     if (!/^on[A-Z]/.test(name)) continue
     const event = EVENTS[name] ?? `When the "${name.slice(2).toLowerCase()}" event happens`
-    const steps = stepsFor(attr.initializer.expression, attr.pos)
+    let steps = stepsFor(attr.initializer.expression, attr.pos)
+    // Keep the card readable: six steps, then a count of the rest.
+    if (steps.length > 7) steps = [...steps.slice(0, 6), { kind: 'call', depth: 0, text: `It also does ${steps.length - 6} more small things (see the code).` }]
     if (steps.length) handlers.push({ event, steps })
   }
 
