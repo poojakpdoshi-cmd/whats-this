@@ -4,7 +4,7 @@ Click anything in your running app and learn, in plain words, the code behind it
 
 ![The WhatsThis card for an "Add to cart" button](docs/card-shop.png)
 
-> Status: milestone 14, not yet published. Tested in real Chromium on the demo app and on a shop built the way AI app builders write apps.
+> Status: milestone 15, not yet published. Tested in real Chromium on the demo app and on a shop built the way AI app builders write apps.
 
 ## Install (React + Vite)
 
@@ -99,6 +99,7 @@ Tested on a shop with TypeScript, React Router, a shadcn-style `ui/button`, a ca
 - `const { addItem } = useCart()`, `useContext(...)`, `useCallback(...)` and zustand stores (`useStore((s) => s.toggle)`) are followed into the file that defines them.
 - A submit button with no `onClick` of its own explains what its form does. Router links say which page they open.
 - "Drawn by" lists only your own components, not the router's internals.
+- Real shadcn/ui and Radix: `asChild` buttons, `DialogTrigger` and `DialogClose` ("It opens a pop-up window."), buttons inside a Radix dialog, with Tailwind v4. Alt + click never opens or closes anything, even for menus that react to the press instead of the click.
 
 Turn component tagging off with `whatsThis({ components: false })` if a component of yours complains about an unknown `data-wt-loc` prop.
 

@@ -222,6 +222,14 @@ export function stateText(name: string, who = 'It'): string {
   return `${who} changes "${name}", and the page updates to match.`
 }
 
+const UI_PARTS: [RegExp, string][] = [
+  [/^(Alert)?Dialog/, 'a pop-up window'],
+  [/^Sheet|^Drawer/, 'a side panel'],
+  [/^Popover/, 'a small pop-up'],
+  [/^(DropdownMenu|Menubar|ContextMenu|Select|NavigationMenu)/, 'a menu'],
+  [/^(Accordion|Collapsible)/, 'a section that shows or hides more'],
+]
+
 const PROP_TEXT = (name: string) => `It lets the part of the app around it decide what happens ("${name}").`
 
 function networkText(method: string, url: string, depth: number): string {
@@ -479,6 +487,21 @@ export function traceElement(root: string, loc: string): TraceResult | null {
     if (to && /^(a|Link|NavLink)$|Link$/.test(tag)) {
       const outside = /^https?:\/\//.test(to)
       handlers.push({ event: 'When you click it', steps: [{ kind: 'navigate', depth: 0, where: outside ? whereFor(to) : undefined, text: outside ? `It opens another website: ${to}` : `It takes you to another page: ${to}` }] })
+    }
+  }
+  if (!handlers.length) {
+    // shadcn/Radix: <DialogTrigger asChild><Button>…</Button></DialogTrigger> opens a pop-up with no onClick of yours.
+    let node: ts.Node | undefined = el
+    for (let hop = 0; node && hop < 3 && !handlers.length; hop++) {
+      const opening = ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ? node : ts.isJsxElement(node) ? node.openingElement : null
+      const name = opening ? opening.tagName.getText(file.sf).split('.').pop()! : ''
+      const m = /^(\w*?)(Trigger|Close)$/.exec(name)
+      if (m && opening) {
+        const what = UI_PARTS.find(([re]) => re.test(m[1] || opening.tagName.getText(file.sf)))?.[1] ?? 'a pop-up'
+        const text = m[2] === 'Close' ? `It closes ${what}.` : m[1] === 'Tabs' ? 'It switches to another tab.' : m[1] === 'Tooltip' ? 'It shows a small tip.' : `It opens ${what}.`
+        handlers.push({ event: 'When you click it', steps: [{ kind: 'state', depth: 0, text }] })
+      }
+      node = ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ? node.parent?.parent : node.parent
     }
   }
   if (!handlers.length && /^(button|Button)$/.test(tag) && !/^(button|reset)$/.test(literal(attrValue(el, 'type')) ?? '')) {

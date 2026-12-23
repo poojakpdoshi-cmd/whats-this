@@ -1,14 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createServer, type ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright-core'
-import { hasBrowser, launch } from './browser'
+import { launch } from './browser'
 
 const PORT = 5191
 const URL = `http://127.0.0.1:${PORT}/`
 let server: ViteDevServer
 let browser: Browser
 
-describe.skipIf(!hasBrowser)('the demo app in real Chromium', () => {
+describe('the demo app in real Chromium', () => {
   // Each test app gets its own Vite cache. Sharing one let two copies of React load
   // ("Cannot read properties of null (reading 'useState')"), which only test runs can hit.
   beforeAll(async () => {

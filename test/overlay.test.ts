@@ -265,6 +265,21 @@ describe('keyboard and screen readers', () => {
   })
 })
 
+describe('Alt + press is for looking only', () => {
+  it('keeps pointer and mouse presses from the app while Alt is held (menus that open on press)', () => {
+    document.body.innerHTML = '<button data-wt-loc="src/Menu.tsx:3:5">Menu</button>'
+    const button = document.querySelector('button')!
+    const seen: string[] = []
+    for (const t of ['pointerdown', 'mousedown', 'mouseup']) button.addEventListener(t, () => seen.push(t))
+    const overlay = mountOverlay({ root: '/proj', hint: false })
+    for (const t of ['pointerdown', 'mousedown', 'mouseup']) button.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, altKey: true }))
+    expect(seen).toEqual([])
+    for (const t of ['pointerdown', 'mousedown', 'mouseup']) button.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true }))
+    expect(seen).toEqual(['pointerdown', 'mousedown', 'mouseup'])
+    overlay.destroy()
+  })
+})
+
 describe('component chain', () => {
   it('keeps only your own components, not library wrappers like router internals', () => {
     const named = (name: string) => Object.defineProperty(function () {}, 'name', { value: name })

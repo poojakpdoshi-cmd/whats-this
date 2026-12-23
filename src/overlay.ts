@@ -427,6 +427,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     destroy() {
       window.removeEventListener('mousemove', onMove, true)
       window.removeEventListener('click', onClick, true)
+      for (const type of PRESS) window.removeEventListener(type, swallow as EventListener, true)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keyup', onKeyUp, true)
       hideTour()
@@ -452,6 +453,13 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation()
     hide(); overlay.open(info)
   }
+  // Some libraries act on the press, not the click (Radix menus, selects, dialogs...).
+  // While Alt is held on a part of your app, WhatsThis keeps every step of the press to itself.
+  const swallow = (e: MouseEvent | PointerEvent) => {
+    if (!e.altKey || !fromEvent(e)) return
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation()
+  }
+  const PRESS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'auxclick'] as const
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') overlay.close()
     if (e.altKey && e.shiftKey && e.code === 'KeyW') { e.preventDefault(); overlay.tour() }
@@ -462,6 +470,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   shadow.querySelector('.tour-close')!.addEventListener('click', () => hideTour())
   window.addEventListener('mousemove', onMove, true)
   window.addEventListener('click', onClick, true)
+  for (const type of PRESS) window.addEventListener(type, swallow as EventListener, true)
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('keyup', onKeyUp, true)
 

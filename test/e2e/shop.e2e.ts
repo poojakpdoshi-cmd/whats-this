@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { createServer, type ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright-core'
-import { hasBrowser, launch } from './browser'
+import { launch } from './browser'
 
 const PORT = 5193
 let server: ViteDevServer
 let browser: Browser
 
-describe.skipIf(!hasBrowser)('a realistic AI-built shop in real Chromium', () => {
+describe('a realistic AI-built shop in real Chromium', () => {
   beforeAll(async () => {
     server = await createServer({ configFile: 'test/fixtures/shop/vite.config.ts', cacheDir: 'node_modules/.vite-e2e-shop', logLevel: 'silent', server: { port: PORT, host: '127.0.0.1', strictPort: true } })
     await server.listen()
