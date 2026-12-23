@@ -4,7 +4,7 @@ Click anything in your running app and learn, in plain words, the code behind it
 
 ![The WhatsThis card for an "Add to cart" button](docs/card-shop.png)
 
-> Status: milestone 13. Tested in real Chromium on the demo and on a shop like the ones AI app builders make. Hold Alt and click anything to see what it is, where its code lives, which parts of your app it belongs to, and what runs step by step when you use it. A plain-words summary and "what could break" come in a later milestone.
+> Status: milestone 14, not yet published. Tested in real Chromium on the demo app and on a shop built the way AI app builders write apps.
 
 ## Install (React + Vite)
 
@@ -131,7 +131,7 @@ Open the page, hold Alt and click **Pay now**. Press **Do it for real and watch*
 ```sh
 npm install
 npm test           # unit tests, overlay tests on React 18 + 19 (jsdom), Vite dev and build tests
-WT_CHROMIUM=/path/to/chrome npm run test:e2e   # the demo app driven in a real Chromium
+WT_CHROMIUM=/path/to/chrome npm run test:e2e   # real-browser tests; they fail (not skip) without WT_CHROMIUM
 npm run dev:example
 ```
 

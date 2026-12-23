@@ -15,6 +15,8 @@ export interface TraceStep {
   depth: number
   /** For data that leaves the page: where it goes, in plain words ("your server at /api/orders"). */
   where?: string
+  /** The function this step runs, shown with its file and line in the card's small print. */
+  fn?: string
   file?: string
   line?: number
 }
@@ -38,7 +40,6 @@ const EVENTS: Record<string, string> = {
   onFocus: 'When you select it', onDoubleClick: 'When you double-click it',
 }
 
-const short = (file: string) => file.split('/').slice(-2).join('/').replace(/^src\//, '')
 
 interface FileInfo {
   rel: string
@@ -205,6 +206,24 @@ export function whereFor(url: string): string {
   return url.startsWith('/') || url.startsWith('.') ? `your server at ${url}` : 'a server'
 }
 
+/**
+ * What a person would *see* when a piece of state changes, guessed from its name.
+ * "open" -> something opens or closes; "paying" -> a busy label; "items" -> a list changes.
+ */
+export function stateText(name: string, who = 'It'): string {
+  const n = name.toLowerCase()
+  if (/open|show|visible|expanded|collapsed|modal|dialog|menu|drawer|popup|toggle/.test(n)) return `${who} opens or closes something on the page, like a pop-up or a menu ("${name}").`
+  if (/load|pending|paying|submitting|saving|sending|busy|fetching|working/.test(n)) return `${who} shows that it's working, like a "Loading..." label ("${name}").`
+  if (/error|fail|invalid/.test(n)) return `${who} shows or clears an error message ("${name}").`
+  if (/done|success|sent|submitted|saved|complete|thank/.test(n)) return `${who} shows that it worked, like a thank-you message ("${name}").`
+  if (/^(text|email|value|input|query|search|name|password|message|title|note)/.test(n)) return `${who} keeps what you typed ("${name}").`
+  if (/count|total|qty|quantity|amount|score|page|step|index/.test(n)) return `${who} changes a number shown on the page ("${name}").`
+  if (/s$|list|items|data|cart|results/.test(n)) return `${who} changes the "${name}" list you see on the page.`
+  return `${who} changes "${name}", and the page updates to match.`
+}
+
+const PROP_TEXT = (name: string) => `It lets the part of the app around it decide what happens ("${name}").`
+
 function networkText(method: string, url: string, depth: number): string {
   const who = depth ? 'That' : 'It'
   return method === 'GET' ? `${who} asks a server for data: GET ${url}` : `${who} sends data to a server: ${method} ${url}`
@@ -231,14 +250,14 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
       if (ts.isIdentifier(callee)) {
         const name = callee.text
         if (name === 'fetch') { const url = stringArg(sf, node.arguments[0]); push({ kind: 'network', depth, where: whereFor(url), text: networkText(methodOf(sf, node.arguments[1]), url, depth) }) }
-        else if (scope.setters.has(name)) push({ kind: 'state', depth, text: `${who} updates what you see on screen by changing "${scope.setters.get(name)}".` })
-        else if (name === 'set' && scope.params.has('set')) push({ kind: 'state', depth, text: `${who} updates data shared across your app, so every part that shows it changes.` })
+        else if (scope.setters.has(name)) push({ kind: 'state', depth, text: stateText(scope.setters.get(name)!, who) })
+        else if (name === 'set' && scope.params.has('set')) push({ kind: 'state', depth, text: `${who} updates data shared across your app, so every part of the page that shows it changes too.` })
         else if (scope.hooks.has(name) && !depth) {
           const ref = scope.hooks.get(name)!
           const r = resolveHook(ctx, file, scope, ref, ref.prop)
           if (r && !ctx.seen.has(r.fn)) {
             ctx.seen.add(r.fn); ctx.files.add(r.info.rel)
-            push({ kind: 'call', depth, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `It runs ${name}, which comes from ${hookLabel(ref)} (${short(r.info.rel)}, line ${lineOf(r.info.sf, r.fn)}).` })
+            push({ kind: 'call', depth, fn: name, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `It runs "${name}", code that other parts of your app share.` })
             stepsOfFunction(ctx, r.info, r.scope, r.fn, 1).forEach(push)
           }
         }
@@ -254,7 +273,7 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
             if (info && tScope && exported) {
               ctx.files.add(info.rel)
               if (!depth) {
-                push({ kind: 'call', depth, file: info.rel, line: lineOf(info.sf, exported), text: `It calls ${name} from ${short(info.rel)}, line ${lineOf(info.sf, exported)}.` })
+                push({ kind: 'call', depth, fn: name, file: info.rel, line: lineOf(info.sf, exported), text: `It runs "${name}" from another file (${info.rel.split('/').pop()}).` })
                 if (!ctx.seen.has(exported)) { ctx.seen.add(exported); stepsOfFunction(ctx, info, tScope, exported, 1).forEach(push) }
               }
             }
@@ -262,12 +281,12 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
             push({ kind: 'package', depth, text: `It uses ${name} from the "${imp.spec}" package.` })
           }
         } else if (scope.params.has(name) && /^on[A-Z]/.test(name)) {
-          if (!depth) push({ kind: 'prop', depth, text: `It runs ${name}, a function given to this part by the part of the app around it.` })
+          if (!depth) push({ kind: 'prop', depth, text: PROP_TEXT(name) })
         } else if (!depth) {
           const local = nearestFn(scope, name, node.pos)
           if (local && !ctx.seen.has(local)) {
             ctx.seen.add(local)
-            push({ kind: 'call', depth, file: file.rel, line: lineOf(sf, local), text: `It runs ${name} (${short(file.rel)}, line ${lineOf(sf, local)}).` })
+            push({ kind: 'call', depth, fn: name, file: file.rel, line: lineOf(sf, local), text: `It runs "${name}".` })
             stepsOfFunction(ctx, file, scope, local, 1).forEach(push)
           }
         }
@@ -279,7 +298,7 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
           const r = resolveHook(ctx, file, scope, ref, prop)
           if (r && !ctx.seen.has(r.fn)) {
             ctx.seen.add(r.fn); ctx.files.add(r.info.rel)
-            push({ kind: 'call', depth, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `It runs ${obj}.${prop}, which comes from ${hookLabel(ref)} (${short(r.info.rel)}, line ${lineOf(r.info.sf, r.fn)}).` })
+            push({ kind: 'call', depth, fn: `${obj}.${prop}`, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `It runs "${obj}.${prop}", code that other parts of your app share.` })
             stepsOfFunction(ctx, r.info, r.scope, r.fn, 1).forEach(push)
           }
         } else if (/^(local|session)Storage$/.test(obj)) {
@@ -298,7 +317,7 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
         } else if (prop === 'preventDefault' && !depth) {
           push({ kind: 'prevent', depth, text: 'It stops the browser from doing its usual thing (like reloading the page when a form is sent).' })
         } else if (obj === 'props' && /^on[A-Z]/.test(prop) && !depth) {
-          push({ kind: 'prop', depth, text: `It runs ${prop}, a function given to this part by the part of the app around it.` })
+          push({ kind: 'prop', depth, text: PROP_TEXT(prop) })
         }
       }
     }
@@ -349,10 +368,6 @@ function resolveHook(ctx: Ctx, file: FileInfo, scope: Scope, ref: HookRef, prop:
   return fn ? { info, scope: info === file ? scope : scan(info.sf), fn } : null
 }
 
-function hookLabel(ref: HookRef): string {
-  return ref.hook === 'useContext' && ref.arg ? `${ref.arg} (data shared across your app)` : ref.hook
-}
-
 function findExport(sf: ts.SourceFile, scope: Scope, name: string): FnNode | null {
   let found: FnNode | null = null
   sf.forEachChild((node) => {
@@ -400,16 +415,16 @@ export function traceElement(root: string, loc: string): TraceResult | null {
         const r = resolveHook(ctx, file, scope, ref, ref.prop)
         if (!r) return []
         ctx.seen.add(r.fn); ctx.files.add(r.info.rel)
-        return [{ kind: 'run', depth: 0, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `Your app runs ${expr.text}, which comes from ${hookLabel(ref)} (${short(r.info.rel)}, line ${lineOf(r.info.sf, r.fn)}).` },
+        return [{ kind: 'run', depth: 0, fn: expr.text, file: r.info.rel, line: lineOf(r.info.sf, r.fn), text: `Your app runs "${expr.text}", code that other parts of your app share.` },
           ...stepsOfFunction(ctx, r.info, r.scope, r.fn, 0)]
       }
       if (scope.params.has(expr.text) && !scope.functions.has(expr.text)) {
-        return [{ kind: 'prop', depth: 0, text: `It runs ${expr.text}, a function given to this part by the part of the app around it.` }]
+        return [{ kind: 'prop', depth: 0, text: PROP_TEXT(expr.text) }]
       }
       const fn = nearestFn(scope, expr.text, at)
       if (fn) {
         ctx.seen.add(fn)
-        return [{ kind: 'run', depth: 0, file: file.rel, line: lineOf(file.sf, fn), text: `Your app runs ${expr.text} (${short(file.rel)}, line ${lineOf(file.sf, fn)}).` },
+        return [{ kind: 'run', depth: 0, fn: expr.text, file: file.rel, line: lineOf(file.sf, fn), text: `Your app runs "${expr.text}".` },
           ...stepsOfFunction(ctx, file, scope, fn, 0)]
       }
       if (scope.imports.has(expr.text)) {
@@ -421,18 +436,18 @@ export function traceElement(root: string, loc: string): TraceResult | null {
         if (info && tScope && exported) {
           ctx.files.add(info.rel)
           ctx.seen.add(exported)
-          return [{ kind: 'run', depth: 0, file: info.rel, line: lineOf(info.sf, exported), text: `Your app runs ${expr.text} (${short(info.rel)}, line ${lineOf(info.sf, exported)}).` },
+          return [{ kind: 'run', depth: 0, fn: expr.text, file: info.rel, line: lineOf(info.sf, exported), text: `Your app runs "${expr.text}" from another file (${info.rel.split('/').pop()}).` },
             ...stepsOfFunction(ctx, info, tScope, exported, 0)]
         }
       }
       return []
     }
     if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
-      return [{ kind: 'run', depth: 0, file: file.rel, line: lineOf(file.sf, expr), text: `Your app runs a small function written right here (${short(file.rel)}, line ${lineOf(file.sf, expr)}).` },
+      return [{ kind: 'run', depth: 0, fn: 'the code written on it', file: file.rel, line: lineOf(file.sf, expr), text: 'Your app runs a few lines written right on it.' },
         ...stepsOfFunction(ctx, file, scope, expr, 0)]
     }
     if (ts.isPropertyAccessExpression(expr) && /^on[A-Z]/.test(expr.name.text)) {
-      return [{ kind: 'prop', depth: 0, text: `It runs ${expr.name.text}, a function given to this part by the part of the app around it.` }]
+      return [{ kind: 'prop', depth: 0, text: PROP_TEXT(expr.name.text) }]
     }
     // onClick={select(item)}: a function that makes the real handler. Describe the function it calls.
     if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) return stepsFor(expr.expression, at)
@@ -491,7 +506,8 @@ export function tourLine(root: string, loc: string): string | null {
   if (!t.handlers.length) return 'Nothing runs when you use it.'
   const steps = t.handlers.flatMap((h) => h.steps)
   const pick = steps.find((s) => ['network', 'database', 'navigate', 'storage'].includes(s.kind))
-    ?? steps.find((s) => s.kind === 'state' || s.kind === 'prop' || s.kind === 'call' || s.kind === 'popup')
+    ?? steps.find((s) => s.kind === 'state' || s.kind === 'popup')
+    ?? steps.find((s) => s.kind === 'prop' || s.kind === 'call')
     ?? steps[0]
   const text = pick.text.replace(/^(It|That) /, '')
   return `${t.handlers[0].event}, it ${text.charAt(0).toLowerCase()}${text.slice(1)}`.replace(/it your app runs/, 'your app runs')

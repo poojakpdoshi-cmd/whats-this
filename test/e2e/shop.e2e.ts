@@ -44,7 +44,8 @@ describe.skipIf(!hasBrowser)('a realistic AI-built shop in real Chromium', () =>
     const text = await card(page)
     expect(text).toContain('This is a button that says "Add to cart"')
     expect(text).toMatch(/Its code is in ProductCard\.tsx, line \d+\./)
-    expect(text).toContain('It runs addItem, which comes from useCart (context/CartContext.tsx, line 16).')
+    expect(text).toContain('It runs "addItem", code that other parts of your app share.')
+    expect(text).toContain('addItem (CartContext.tsx, line 16)') // file and line in the small print
     expect(text).toContain("That saves \"cart\" in this browser's storage.")
     expect(text).toContain('It is drawn by the Button part of your app, which sits inside ProductCard, inside Home')
     expect(await page.textContent('.cart-link')).toBe('Cart (0)') // looking didn't add anything
@@ -75,6 +76,29 @@ describe.skipIf(!hasBrowser)('a realistic AI-built shop in real Chromium', () =>
     expect(results).toMatch(/The screen changed in/)
     expect(results).toContain('a link (Home.tsx')
     expect(await page.textContent('.cart-link')).toBe('Cart (1)')
+    await page.close()
+  }, 30_000)
+
+  it('the page tour numbers each part on the page and does not cover them', async () => {
+    const page = await open()
+    await page.keyboard.press('Alt+Shift+KeyW')
+    await page.waitForFunction(() => document.querySelector('whats-this-overlay')!.shadowRoot!.querySelectorAll('.mark').length > 0)
+    const layout = await page.evaluate(() => {
+      const root = document.querySelector('whats-this-overlay')!.shadowRoot!
+      const panel = root.querySelector('.tour')!.getBoundingClientRect()
+      const marks = [...root.querySelectorAll('.mark')].map((m) => ({ n: m.textContent, r: m.getBoundingClientRect() }))
+      const parts = ['a.cart-link', 'button.open-signup', 'button.add', 'button.wish'].map((sel) => document.querySelector(sel)!.getBoundingClientRect())
+      const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+      return {
+        count: marks.length,
+        labels: marks.map((m) => m.n),
+        markNearPart: marks.every((m, i) => Math.abs(m.r.left + 9 - parts[i].left) < 12 && Math.abs(m.r.top + 9 - parts[i].top) < 12),
+        panelCoversAPart: parts.some((p) => overlaps(p, panel)),
+      }
+    })
+    expect(layout).toEqual({ count: 4, labels: ['1', '2', '3', '4'], markNearPart: true, panelCoversAPart: false })
+    await page.keyboard.press('Escape')
+    expect(await page.evaluate(() => document.querySelector('whats-this-overlay')!.shadowRoot!.querySelectorAll('.mark').length)).toBe(0)
     await page.close()
   }, 30_000)
 

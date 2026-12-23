@@ -54,9 +54,9 @@ describe('traceElement', () => {
     expect(t.handlers).toHaveLength(1)
     expect(t.handlers[0].event).toBe('When you click it')
     expect(t.handlers[0].steps.map((s) => s.text)).toEqual([
-      'Your app runs pay (App.tsx, line 14).',
-      'It updates what you see on screen by changing "paying".',
-      'It calls createOrder from api/orders.ts, line 3.',
+      'Your app runs "pay".',
+      'It shows that it\'s working, like a "Loading..." label ("paying").',
+      'It runs "createOrder" from another file (orders.ts).',
       'That sends data to a server: POST /api/orders',
     ])
     expect(t.handlers[0].steps[3].depth).toBe(1)
@@ -67,11 +67,11 @@ describe('traceElement', () => {
     const texts = t.handlers[0].steps.map((s) => s.text)
     expect(t.handlers[0].event).toBe('When you submit it')
     expect(texts).toEqual([
-      'Your app runs submit (Notes.tsx, line 8).',
+      'Your app runs "submit".',
       'It stops the browser from doing its usual thing (like reloading the page when a form is sent).',
-      'It calls saveNote from lib/db.ts, line 3.',
+      'It runs "saveNote" from another file (db.ts).',
       'That adds a new row to the "notes" table in your database.',
-      'It runs clean (Notes.tsx, line 7).',
+      'It runs "clean".',
       `It saves "lastNote" in this browser's storage.`,
       'It takes you to another page: /notes',
     ])
@@ -82,11 +82,11 @@ describe('traceElement', () => {
     const input = traceElement(root, 'src/Notes.tsx:16:7')!
     expect(input.handlers[0].event).toBe('When you change it')
     expect(input.handlers[0].steps.map((s) => s.text)).toEqual([
-      'Your app runs a small function written right here (Notes.tsx, line 16).',
-      'It updates what you see on screen by changing "text".',
+      'Your app runs a few lines written right on it.',
+      'It keeps what you typed ("text").',
     ])
     const close = traceElement(root, 'src/Notes.tsx:17:7')!
-    expect(close.handlers[0].steps[0].text).toBe('It runs onDone, a function given to this part by the part of the app around it.')
+    expect(close.handlers[0].steps[0].text).toBe('It lets the part of the app around it decide what happens ("onDone").')
   })
 
   it('returns no handlers for elements that only show things', () => {
@@ -100,6 +100,19 @@ describe('traceElement', () => {
     expect(safeProjectPath(root, '.env')).toBeNull()
     expect(traceElement(root, '../secret.tsx:1:1')).toBeNull()
     expect(traceElement(root, 'nope')).toBeNull()
+  })
+})
+
+describe('plain words for screen changes', () => {
+  it('says what a person would see, guessed from the name of what changes', async () => {
+    const { stateText } = await import('../src/trace')
+    expect(stateText('isOpen')).toBe('It opens or closes something on the page, like a pop-up or a menu ("isOpen").')
+    expect(stateText('loading')).toBe(`It shows that it's working, like a "Loading..." label ("loading").`)
+    expect(stateText('error')).toBe('It shows or clears an error message ("error").')
+    expect(stateText('email')).toBe('It keeps what you typed ("email").')
+    expect(stateText('todos')).toBe('It changes the "todos" list you see on the page.')
+    expect(stateText('count', 'That')).toBe('That changes a number shown on the page ("count").')
+    expect(stateText('theme')).toBe('It changes "theme", and the page updates to match.')
   })
 })
 
@@ -117,7 +130,7 @@ describe('tourLine', () => {
   it('picks the most telling thing each part does', () => {
     expect(tourLine(example, 'src/App.tsx:20:5')).toBe('When you click it, it sends data to a server: POST /api/orders')
     expect(tourLine(root, 'src/Notes.tsx:15:5')).toBe('When you submit it, it adds a new row to the "notes" table in your database.')
-    expect(tourLine(root, 'src/Notes.tsx:16:7')).toBe('When you change it, it updates what you see on screen by changing "text".')
+    expect(tourLine(root, 'src/Notes.tsx:16:7')).toBe('When you change it, it keeps what you typed ("text").')
     expect(tourLine(root, 'src/Notes.tsx:18:7')).toBe('Nothing runs when you use it.')
     expect(tourLine(root, '../x.tsx:1:1')).toBeNull()
   })

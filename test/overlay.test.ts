@@ -98,8 +98,8 @@ describe('steps from the code', () => {
     document.body.innerHTML = '<button data-wt-loc="src/App.tsx:20:5">Pay now</button>'
     const trace = {
       handlers: [{ event: 'When you click it', steps: [
-        { text: 'Your app runs pay (App.tsx, line 14).', depth: 0 },
-        { text: 'It calls createOrder from api/orders.ts, line 3.', depth: 0 },
+        { text: 'Your app runs "pay".', depth: 0, fn: 'pay', file: 'src/App.tsx', line: 14 },
+        { text: 'It runs "createOrder" from another file (orders.ts).', depth: 0, fn: 'createOrder', file: 'src/api/orders.ts', line: 3 },
         { text: 'That sends data to a server: POST /api/orders', depth: 1 },
       ] }],
       files: ['src/App.tsx', 'src/api/orders.ts'],
@@ -115,7 +115,7 @@ describe('steps from the code', () => {
     const card = overlay.host.shadowRoot!.querySelector('.card')!
     expect(card.querySelector('h3')!.textContent).toBe('When you click it:')
     expect(card.querySelector('li.inner')!.textContent).toBe('That sends data to a server: POST /api/orders')
-    expect(card.textContent).toContain('Files involved: App.tsx, orders.ts')
+    expect(card.textContent).toContain('Code behind it: pay (App.tsx, line 14), createOrder (orders.ts, line 3).')
     overlay.destroy()
     vi.unstubAllGlobals()
   })

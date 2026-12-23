@@ -32,9 +32,9 @@ describe('a realistic AI-built shop', () => {
     const l = loc('src/components/ProductCard.tsx', '<Button className="add"')
     expect(texts(l)).toEqual([[
       'When you click it',
-      `Your app runs a small function written right here (components/ProductCard.tsx, line ${l.split(':')[1]}).`,
-      'It runs addItem, which comes from useCart (context/CartContext.tsx, line 16).',
-      'That updates what you see on screen by changing "items".',
+      'Your app runs a few lines written right on it.',
+      'It runs "addItem", code that other parts of your app share.',
+      'That changes the "items" list you see on the page.',
       `That saves "cart" in this browser's storage.`,
     ]])
     expect(traceElement(root, l)!.files).toEqual(['src/components/ProductCard.tsx', 'src/context/CartContext.tsx'])
@@ -42,18 +42,18 @@ describe('a realistic AI-built shop', () => {
 
   it('follows the heart button into the zustand store', () => {
     expect(texts(loc('src/components/ProductCard.tsx', '<Button className="wish"'))[0].slice(2)).toEqual([
-      'It runs toggle, which comes from useWishlist (store/useWishlist.ts, line 7).',
-      'That updates data shared across your app, so every part that shows it changes.',
+      'It runs "toggle", code that other parts of your app share.',
+      'That updates data shared across your app, so every part of the page that shows it changes too.',
     ])
   })
 
   it('explains a submit button inside a form, even with no onClick of its own', () => {
     expect(texts(loc('src/components/SignupDialog.tsx', '<Button type="submit"'))).toEqual([[
       'When you click it, it sends the form',
-      'Your app runs handleSubmit (components/SignupDialog.tsx, line 10).',
+      'Your app runs "handleSubmit".',
       'It stops the browser from doing its usual thing (like reloading the page when a form is sent).',
       'It sends data to a server: POST /api/signup',
-      'It updates what you see on screen by changing "done".',
+      'It shows that it worked, like a thank-you message ("done").',
     ]])
   })
 
@@ -61,8 +61,8 @@ describe('a realistic AI-built shop', () => {
     expect(texts(loc('src/pages/Home.tsx', '<Link to="/cart"'))).toEqual([['When you click it', 'It takes you to another page: /cart']])
     expect(texts(loc('src/pages/Cart.tsx', '<Button className="clear"'))).toEqual([[
       'When you click it',
-      'Your app runs clearCart, which comes from useCart (context/CartContext.tsx, line 24).',
-      'It updates what you see on screen by changing "items".',
+      'Your app runs "clearCart", code that other parts of your app share.',
+      'It changes the "items" list you see on the page.',
       `It removes "cart" from this browser's storage.`,
     ]])
   })

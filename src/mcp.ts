@@ -25,7 +25,7 @@ export function describeForAgent(root: string, loc: string, facts?: ElementFacts
   if (trace.handlers.length) {
     for (const h of trace.handlers) {
       lines.push(`${h.event}:`)
-      for (const s of h.steps) lines.push(`${'  '.repeat(s.depth + 1)}- ${s.text}`)
+      for (const s of h.steps) lines.push(`${'  '.repeat(s.depth + 1)}- ${s.text}${s.file ? ` [${s.file}:${s.line}]` : ''}`)
     }
   } else lines.push('No event handlers on it: it only shows things.')
   if (live.length) lines.push('What really happened when it was run:', ...live.map((l) => `  ${l}`))

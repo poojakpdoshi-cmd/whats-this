@@ -214,7 +214,7 @@ export function buildPrompt(facts: ElementFacts, trace: TraceResult | null, code
   return [
     `The person clicked ${facts.kind}${facts.label ? ` that says "${facts.label}"` : ''}.`,
     facts.components.length ? `It is drawn by these parts of the app, outermost first: ${facts.components.join(' > ')}.` : '',
-    trace?.handlers.length ? 'What WhatsThis found in the code:\n' + trace.handlers.map((h) => `${h.event}:\n` + h.steps.map((s) => `${'  '.repeat(s.depth)}- ${s.text}`).join('\n')).join('\n') : 'No event handlers were found on it.',
+    trace?.handlers.length ? 'What WhatsThis found in the code:\n' + trace.handlers.map((h) => `${h.event}:\n` + h.steps.map((s) => `${'  '.repeat(s.depth)}- ${s.text}${s.file ? ` [${s.file}:${s.line}]` : ''}`).join('\n')).join('\n') : 'No event handlers were found on it.',
     live.length ? 'What really happened when it was run just now:\n' + live.join('\n') : '',
     checks.length ? 'Risks WhatsThis already spotted (keep the true ones):\n' + checks.map((c) => `- ${c}`).join('\n') : '',
     'The code (secrets were replaced with [hidden]):\n```\n' + code + '\n```',

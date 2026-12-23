@@ -38,7 +38,7 @@ export interface ExplanationLike {
 }
 export interface ModelConfigLike { mode: string; sendsCode: boolean; label: string; provider: string | null }
 
-export interface TraceStepLike { text: string; depth: number }
+export interface TraceStepLike { text: string; depth: number; fn?: string; file?: string; line?: number }
 export interface TraceLike { handlers: { event: string; steps: TraceStepLike[] }[]; files: string[] }
 
 export interface ClickInfo {
@@ -197,11 +197,12 @@ const CSS = `
 .plain h3 { font-size: 13px; margin: 10px 0 4px; }
 .plain ul { margin: 0 0 6px; padding-left: 20px; }
 .copy { font: inherit; font-size: 12px; padding: 2px 8px; margin: 2px 0; border-radius: 5px; border: 1px solid #d0d7de; background: #f6f8fa; color: #1f2328; cursor: pointer; }
-.tour { position: fixed; left: 16px; top: 16px; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; z-index: 2147483647; font: 14px/1.5 system-ui, sans-serif; color: #1f2328; background: #fff; border: 1px solid #d0d7de; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 14px 16px; display: none; }
+.tour { position: fixed; right: 16px; top: 16px; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; z-index: 2147483647; font: 14px/1.5 system-ui, sans-serif; color: #1f2328; background: #fff; border: 1px solid #d0d7de; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 14px 16px; display: none; }
 .tour h2 { font-size: 15px; margin: 0 28px 8px 0; }
 .tour ol { margin: 0; padding-left: 20px; }
 .tour li { margin: 0 0 8px; }
 .tour-item { font: inherit; font-weight: 600; background: none; border: 0; padding: 0; color: #2f6feb; cursor: pointer; text-align: left; }
+.mark { position: fixed; z-index: 2147483646; pointer-events: none; min-width: 18px; height: 18px; padding: 0 4px; box-sizing: border-box; border-radius: 9px; background: #2f6feb; color: #fff; font: 600 11px/18px system-ui, sans-serif; text-align: center; box-shadow: 0 0 0 2px #fff; }
 .tour-line { color: #59636e; font-size: 13px; }
 .details { margin-top: 10px; padding-top: 8px; border-top: 1px solid #d0d7de; font-size: 13px; color: #59636e; }
 .details p { margin: 0 0 4px; }
@@ -232,7 +233,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   const host = document.createElement('whats-this-overlay')
   const shadow = host.attachShadow({ mode: 'open' })
   shadow.innerHTML = `<style>${CSS}</style><div class="box"></div><div class="tag"></div>
-    <div class="tour" role="dialog" aria-label="WhatsThis page tour"><button class="close tour-close" aria-label="Close">×</button><div class="tour-body"></div></div>
+    <div class="marks"></div><div class="tour" role="dialog" aria-label="WhatsThis page tour"><button class="close tour-close" aria-label="Close">×</button><div class="tour-body"></div></div>
     <div class="card" role="dialog" aria-label="WhatsThis"><button class="close" aria-label="Close">×</button><div class="body"></div></div>`
   document.documentElement.appendChild(host)
   const box = shadow.querySelector('.box') as HTMLElement
@@ -241,6 +242,23 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   const body = shadow.querySelector('.body') as HTMLElement
   const tourBox = shadow.querySelector('.tour') as HTMLElement
   const tourBody = shadow.querySelector('.tour-body') as HTMLElement
+  const marks = shadow.querySelector('.marks') as HTMLElement
+  // Numbered badges on the page itself, so each line of the tour points at its part.
+  let tourItems: ClickInfo[] = []
+  const placeMarks = () => {
+    marks.textContent = ''
+    tourItems.forEach((info, i) => {
+      const r = info.element.getBoundingClientRect()
+      if (r.bottom < 0 || r.top > innerHeight) return
+      const m = document.createElement('div'); m.className = 'mark'; m.textContent = String(i + 1)
+      m.style.left = `${Math.max(2, r.left - 9)}px`; m.style.top = `${Math.max(2, r.top - 9)}px`
+      marks.appendChild(m)
+    })
+  }
+  const hideTour = () => {
+    tourBox.style.display = 'none'; marks.textContent = ''; tourItems = []
+    window.removeEventListener('scroll', placeMarks, true); window.removeEventListener('resize', placeMarks)
+  }
 
   const hide = () => { box.style.display = 'none'; tag.style.display = 'none' }
   const highlight = (info: ClickInfo) => {
@@ -369,11 +387,12 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     },
     close() {
       const wasOpen = card.style.display === 'block'
-      card.style.display = 'none'; tourBox.style.display = 'none'
+      card.style.display = 'none'; hideTour()
       if (wasOpen && lastFocus && document.contains(lastFocus)) lastFocus.focus?.()
     },
     async tour() {
       const items = interactiveParts(document, attribute)
+      tourItems = items
       tourBody.textContent = ''
       const h = document.createElement('h2')
       h.textContent = items.length ? `This page has ${items.length} thing${items.length === 1 ? '' : 's'} you can use` : 'Nothing on this page reacts to clicks or typing'
@@ -384,7 +403,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         const li = document.createElement('li')
         const name = document.createElement('button'); name.type = 'button'; name.className = 'tour-item'
         name.textContent = info.label ? `${info.kind}: "${info.label}"` : info.kind
-        name.addEventListener('click', () => { tourBox.style.display = 'none'; info.element.scrollIntoView?.({ block: 'center' }); overlay.open(info) })
+        name.addEventListener('click', () => { hideTour(); info.element.scrollIntoView?.({ block: 'center' }); overlay.open(info) })
         name.addEventListener('mouseenter', () => highlight(info))
         name.addEventListener('mouseleave', hide)
         const what = document.createElement('div'); what.className = 'tour-line'
@@ -393,6 +412,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         rows.set(locKey(info.location), what)
       }
       tourBox.style.display = 'block'
+      placeMarks()
+      window.addEventListener('scroll', placeMarks, true); window.addEventListener('resize', placeMarks)
       if (!options.tourUrl || !items.length) return
       try {
         const res = await fetch(options.tourUrl, {
@@ -408,6 +429,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       window.removeEventListener('click', onClick, true)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keyup', onKeyUp, true)
+      hideTour()
       host.remove()
     },
   }
@@ -437,7 +459,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   const onKeyUp = (e: KeyboardEvent) => { if (e.key === 'Alt') hide() }
 
   shadow.querySelector('.card .close')!.addEventListener('click', () => overlay.close())
-  shadow.querySelector('.tour-close')!.addEventListener('click', () => { tourBox.style.display = 'none' })
+  shadow.querySelector('.tour-close')!.addEventListener('click', () => hideTour())
   window.addEventListener('mousemove', onMove, true)
   window.addEventListener('click', onClick, true)
   window.addEventListener('keydown', onKey, true)
@@ -600,9 +622,11 @@ export function renderTrace(target: HTMLElement, trace: TraceLike | null, filesI
     }
     target.appendChild(list)
   }
-  if (trace.files.length > 1) {
+  // The small print: which function runs where, for when you want to open the code.
+  const where = trace.handlers.flatMap((h) => h.steps).filter((s) => s.fn && s.file && s.line)
+  if (where.length) {
     const p = document.createElement('p')
-    p.textContent = `Files involved: ${trace.files.map((f) => f.split('/').pop()).join(', ')}`
+    p.textContent = `Code behind it: ${[...new Set(where.map((s) => `${s.fn} (${s.file!.split('/').pop()}, line ${s.line})`))].join(', ')}.`
     ;(filesInto ?? target).appendChild(p)
   }
 }
