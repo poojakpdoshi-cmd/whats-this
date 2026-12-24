@@ -1,3 +1,4 @@
+import Head from 'next/head'
 import { useState } from 'react'
 
 export default function Legacy() {
@@ -10,6 +11,10 @@ export default function Legacy() {
 
   return (
     <main>
+      <Head>
+        <title>An older page</title>
+        <link rel="icon" href="/icon.svg" />
+      </Head>
       <h1>An older page</h1>
       <button className="send" onClick={send}>Send feedback</button>
       {done && <p className="done">Sent</p>}
