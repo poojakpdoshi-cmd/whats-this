@@ -20,7 +20,7 @@ describe('a realistic AI-built shop in real Chromium', () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
     // React prints a warning when a component gets a prop it can't use. Tagging components must not cause any.
-    page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warning' && /data-wt-loc|Invalid prop|Unknown prop/.test(m.text()))) problems.push(`${m.type()}: ${m.text()}`) })
+    page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warning' && /data-wt-loc|Invalid prop|Unknown prop/.test(m.text()))) problems.push(`${m.type()}: ${m.text()} ${m.location().url}`) })
     await page.goto(`http://127.0.0.1:${PORT}${path}`)
     await page.waitForSelector('main')
     return page

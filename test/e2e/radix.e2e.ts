@@ -19,7 +19,7 @@ describe('real shadcn/ui (Radix Slot and Dialog) with Tailwind v4 in real Chromi
   const open = async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
-    page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warning' && /data-wt-loc|Invalid prop|Unknown prop/.test(m.text()))) problems.push(`${m.type()}: ${m.text()}`) })
+    page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warning' && /data-wt-loc|Invalid prop|Unknown prop/.test(m.text()))) problems.push(`${m.type()}: ${m.text()} ${m.location().url}`) })
     await page.goto(`http://127.0.0.1:${PORT}/`)
     await page.waitForSelector('button.edit')
     return page
