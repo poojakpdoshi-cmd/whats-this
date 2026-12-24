@@ -14,8 +14,8 @@ import { gatherCode, riskChecks, type ElementFacts } from './explain.js'
 const GUIDE = 'Explain it to the person in plain, friendly words for a beginner who built the app with AI help: what it is for, what happens step by step, where the data goes, and what could break with a simple fix. Base the answer on the facts and code below.'
 
 /** Everything an agent needs about one element, as readable text. */
-export function describeForAgent(root: string, loc: string, facts?: ElementFacts, live: string[] = [], at?: string): string {
-  const trace = traceElement(root, loc)
+export function describeForAgent(root: string, loc: string, facts?: ElementFacts, live: string[] = [], at?: string, form?: string): string {
+  const trace = traceElement(root, loc, form)
   if (!trace) return `WhatsThis could not read ${loc}. The file may have moved since it was clicked.`
   const lines: string[] = []
   const what = facts ? `${facts.kind}${facts.label ? ` that says "${facts.label}"` : ''}` : 'an element'
@@ -48,7 +48,7 @@ export function createMcpServer(root: string): McpServer {
   }, async () => {
     const [last] = readClicks(root)
     if (!last) return text('Nothing has been clicked yet. Ask the person to run their app (npm run dev), hold Alt (Option on Mac) and click the part they want to understand.')
-    return text(describeForAgent(root, last.loc, last.facts, last.live, last.at))
+    return text(describeForAgent(root, last.loc, last.facts, last.live, last.at, last.form))
   })
 
   server.registerTool('whatsthis_recent_clicks', {

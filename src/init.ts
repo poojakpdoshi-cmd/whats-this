@@ -1,13 +1,14 @@
 /**
  * npx whats-this init
- * Adds WhatsThis to a React + Vite project in one step:
- *  - adds whatsThis() to vite.config
- *  - adds whats-this to devDependencies
+ * Adds WhatsThis to a React + Vite or Next.js project in one step:
+ *  - adds whatsThis() to vite.config, or withWhatsThis() to next.config
+ *  - adds whats-this to devDependencies (dependencies for Next.js)
  *  - optionally connects Claude Code (.mcp.json) and Cursor (.cursor/mcp.json)
  *  - makes sure .env.local (where an API key would go) is not committed
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { parse } from '@babel/parser'
 
 export type ExplainChoice = 'auto' | 'off' | 'local' | 'key'
 
@@ -31,6 +32,42 @@ export function findViteConfig(cwd: string): string | null {
   for (const name of CONFIG_NAMES) if (fs.existsSync(path.join(cwd, name))) return path.join(cwd, name)
   return null
 }
+
+const NEXT_CONFIG_NAMES = ['next.config.ts', 'next.config.mts', 'next.config.mjs', 'next.config.js']
+
+export function findNextConfig(cwd: string): string | null {
+  for (const name of NEXT_CONFIG_NAMES) if (fs.existsSync(path.join(cwd, name))) return path.join(cwd, name)
+  return null
+}
+
+/** Next.js or Vite? Some Next.js projects also have a vite.config, for their tests. */
+export function isNextProject(cwd: string, pkg: any): boolean {
+  return !!(pkg?.dependencies?.next ?? pkg?.devDependencies?.next) || (!!findNextConfig(cwd) && !findViteConfig(cwd))
+}
+
+/** Wraps what next.config exports in withWhatsThis(...). Returns null when it can't do that safely. */
+export function wrapNextConfig(code: string, explain: ExplainChoice = 'auto'): string | null {
+  let body: any[]
+  try { body = parse(code, { sourceType: 'unambiguous', plugins: ['typescript'] }).program.body } catch { return null }
+  const exported = body.find((n) => n.type === 'ExportDefaultDeclaration')?.declaration
+  // The last module.exports = ... is the one that counts.
+  const assigned = body.filter((n) => n.type === 'ExpressionStatement' && n.expression.type === 'AssignmentExpression' &&
+    code.slice(n.expression.left.start, n.expression.left.end) === 'module.exports').at(-1)?.expression.right
+  const value = exported ?? assigned
+  if (!value || value.type === 'ClassDeclaration') return null
+  const options = explain === 'auto' ? '' : `, { explain: { mode: '${explain}' } }`
+  // Parentheses around the value are not part of it, so look at the text itself.
+  const end = value.extra?.parenthesized ? code.indexOf(')', value.end) + 1 : value.end
+  const start = value.extra?.parenthesized ? value.extra.parenStart : value.start
+  const wrapped = `${code.slice(0, start)}withWhatsThis(${code.slice(start, end)}${options})${code.slice(end)}`
+  const line = exported ? "import withWhatsThis from 'whats-this/next'\n" : "const withWhatsThis = require('whats-this/next')\n"
+  const lastImport = body.filter((n) => n.type === 'ImportDeclaration').at(-1)
+  // After the imports, or at the top but below lines like "// @ts-check".
+  const at = lastImport ? code.indexOf('\n', lastImport.end) + 1 || lastImport.end : /^(#!.*\n|\/\/ @ts.*\n|\s*['"]use strict['"];?\n)*/.exec(code)![0].length
+  return `${wrapped.slice(0, at)}${at && wrapped[at - 1] !== '\n' ? '\n' : ''}${line}${wrapped.slice(at)}`
+}
+
+const NEW_NEXT_CONFIG = (explain: ExplainChoice) => wrapNextConfig('/** @type {import(\'next\').NextConfig} */\nconst nextConfig = {}\n\nexport default nextConfig\n', explain)!
 
 /** Returns the new config text, or null when it can't safely add the plugin. */
 export function addPluginToConfig(code: string, explain: ExplainChoice = 'auto'): string | null {
@@ -65,6 +102,10 @@ function writeJsonMerged(file: string, key: string, value: unknown): boolean {
   return true
 }
 
+function readJson(file: string): any {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
+}
+
 export function init(opts: InitOptions): InitResult {
   const { cwd } = opts
   const messages: string[] = []
@@ -73,23 +114,38 @@ export function init(opts: InitOptions): InitResult {
   if (!fs.existsSync(pkgPath)) {
     return { ok: false, changed, messages: ["I couldn't find a package.json here. Run this from your project's main folder (the one with package.json)."] }
   }
-  const configPath = findViteConfig(cwd)
+  const next = isNextProject(cwd, readJson(pkgPath))
+  const configPath = next ? findNextConfig(cwd) ?? path.join(cwd, 'next.config.mjs') : findViteConfig(cwd)
   if (!configPath) {
-    return { ok: false, changed, messages: ["I couldn't find a vite.config file. WhatsThis works with React apps that use Vite for now."] }
+    return { ok: false, changed, messages: ["I couldn't find a vite.config file or a next.config file. WhatsThis works with React apps that use Vite or Next.js for now."] }
   }
 
-  // 1. vite.config
-  const config = fs.readFileSync(configPath, 'utf8')
-  if (config.includes('whats-this/vite')) {
+  // 1. vite.config or next.config
+  const config = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null
+  if (next) {
+    const name = path.basename(configPath)
+    const wrapped = config === null ? NEW_NEXT_CONFIG(opts.explain ?? 'auto') : config.includes('whats-this/next') ? config : wrapNextConfig(config, opts.explain)
+    if (wrapped === config) {
+      messages.push(`WhatsThis is already in ${name}.`)
+    } else if (!wrapped) {
+      messages.push(`I couldn't find what ${name} exports. Add these two lines yourself:`,
+        "  import withWhatsThis from 'whats-this/next'",
+        '  export default withWhatsThis(nextConfig)')
+    } else {
+      fs.writeFileSync(configPath, wrapped)
+      changed.push(name)
+      messages.push(config === null ? `Made ${name} with WhatsThis in it.` : `Added WhatsThis to ${name}.`)
+    }
+  } else if (config!.includes('whats-this/vite')) {
     messages.push(`WhatsThis is already in ${path.basename(configPath)}.`)
   } else {
-    const next = addPluginToConfig(config, opts.explain)
-    if (!next) {
+    const added = addPluginToConfig(config!, opts.explain)
+    if (!added) {
       messages.push(`I couldn't find the plugins list in ${path.basename(configPath)}. Add these two lines yourself:`,
         "  import whatsThis from 'whats-this/vite'",
         '  plugins: [whatsThis(), react()]')
     } else {
-      fs.writeFileSync(configPath, next)
+      fs.writeFileSync(configPath, added)
       changed.push(path.basename(configPath))
       messages.push(`Added WhatsThis to ${path.basename(configPath)}.`)
     }
@@ -98,10 +154,12 @@ export function init(opts: InitOptions): InitResult {
   // 2. package.json
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
   if (!pkg.devDependencies?.['whats-this'] && !pkg.dependencies?.['whats-this']) {
-    pkg.devDependencies = { ...(pkg.devDependencies ?? {}), 'whats-this': `^${opts.version ?? '0.0.1'}` }
+    // Next.js reads next.config on your live server too, where devDependencies are often left out.
+    const list = next ? 'dependencies' : 'devDependencies'
+    pkg[list] = { ...(pkg[list] ?? {}), 'whats-this': `^${opts.version ?? '0.0.1'}` }
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
     changed.push('package.json')
-    messages.push('Added whats-this to your devDependencies. Run npm install to download it.')
+    messages.push(`Added whats-this to your ${list}. Run npm install to download it.`)
   }
 
   // 3. Coding agents

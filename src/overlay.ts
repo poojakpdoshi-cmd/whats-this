@@ -4,7 +4,7 @@
  * Alt + click to open a card that says, in plain words, what you clicked,
  * where its code lives, and which parts of the app it belongs to.
  */
-import { parseLoc, type SourceLocation } from './loc.js'
+import { parseLoc, shortFile, type SourceLocation } from './loc.js'
 import { record, summarize } from './recorder.js'
 
 export interface OverlayOptions {
@@ -16,6 +16,8 @@ export interface OverlayOptions {
   hint?: boolean
   /** Dev-server endpoint that traces what runs behind a click. */
   traceUrl?: string
+  /** Calls whose path starts like this belong to the tools, not to your app. Default: WhatsThis's own endpoints. */
+  ignorePrefix?: string | string[]
   /** How long "Do it for real" watches, in ms. Default 2500. */
   watchMs?: number
   /** Dev-server endpoints for explanations. */
@@ -48,6 +50,10 @@ export interface ClickInfo {
   location: SourceLocation
   components: string[]
   actions: { event: string; handler: string }[]
+  /** The form around a submit button, when both come from your code. */
+  form?: SourceLocation | null
+  /** Next.js: your server made this part before the page reached the browser. */
+  onServer?: boolean
 }
 
 // ---------- plain-words helpers (no DOM side effects, easy to test) ----------
@@ -117,20 +123,38 @@ export function componentChain(el: Element, attribute = 'data-wt-loc'): string[]
   let fiber = fiberOf(el)
   while (fiber) {
     const name = componentName(fiber.type)
-    if (name && all[0] !== name) {
+    // Next.js draws your pages and layouts itself, so nothing in your code tags them. They sit right under these.
+    if (name && NEXT_PAGE_FRAME.test(name) && nextApp()) {
+      if (all[0] && yours[0] !== all[0] && !NEXT_INTERNAL.test(all[0])) yours.unshift(all[0])
+    } else if (name && all[0] !== name && name !== NEXT_LINK) {
       all.unshift(name)
       if (fiber.memoizedProps && attribute in fiber.memoizedProps && yours[0] !== name) yours.unshift(name)
     }
+    for (const info of serverComponents(fiber)) {
+      if ((attribute in info.props || 'params' in info.props || 'searchParams' in info.props) && yours[0] !== info.name) yours.unshift(info.name)
+    }
     fiber = fiber.return
   }
-  return (yours.length ? yours : all).slice(-4)
+  return (yours.length || nextApp() ? yours : all).slice(-4)
+}
+
+const NEXT_LINK = 'LinkComponent'
+const nextApp = () => 'next' in window
+const NEXT_PAGE_FRAME = /^(ClientPageRoot|ClientSegmentRoot|App)$/
+const NEXT_INTERNAL = /^(ClientPageRoot|ClientSegmentRoot|SegmentViewNode|OuterLayoutRouter|InnerLayoutRouter|PathnameContextProviderAdapter|Root|AppContainer)$/
+
+/** Parts of the app that ran on the server. React keeps their names in dev, innermost last. */
+function serverComponents(fiber: any): { name: string; props: Record<string, unknown> }[] {
+  const list = Array.isArray(fiber._debugInfo) ? fiber._debugInfo : []
+  return list.filter((i: any) => i && typeof i.name === 'string' && i.name !== NEXT_LINK && i.env === 'Server' && i.props).reverse()
 }
 
 /** Event handlers React attached to this element, e.g. [{ event: "you click it", handler: "pay" }]. */
 export function elementActions(el: Element): { event: string; handler: string }[] {
   const props = fiberOf(el)?.memoizedProps ?? {}
   return Object.keys(props)
-    .filter((k) => /^on[A-Z]/.test(k) && typeof props[k] === 'function')
+    // Loading a picture is not something you do, and next/image adds these to every one.
+    .filter((k) => /^on[A-Z]/.test(k) && k !== 'onLoad' && k !== 'onError' && typeof props[k] === 'function')
     .map((k) => ({
       event: EVENT_WORDS[k] ?? `the "${k.slice(2).toLowerCase()}" event happens`,
       handler: props[k].name && props[k].name !== k ? props[k].name : 'an unnamed function',
@@ -148,7 +172,14 @@ export function inspect(target: Element, attribute = 'data-wt-loc'): ClickInfo |
     label: describeLabel(element),
     components: componentChain(element, attribute),
     actions: elementActions(element),
+    form: formAround(element, attribute),
+    onServer: fiberOf(element)?._debugOwner?.env === 'Server',
   }
+}
+
+function formAround(el: Element, attribute: string): SourceLocation | null {
+  const sends = (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.type === 'submit'
+  return sends ? parseLoc(el.form?.getAttribute(attribute) ?? '') : null
 }
 
 export function editorLink(root: string, loc: SourceLocation): string {
@@ -160,7 +191,7 @@ export function editorLink(root: string, loc: SourceLocation): string {
 /** The card's text as plain sentences. Kept separate so it can be tested and reused by the CLI/MCP later. */
 export function cardText(info: ClickInfo): { title: string; lines: string[] } {
   const title = info.label ? `This is ${info.kind} that says "${info.label}"` : `This is ${info.kind}`
-  const fileName = info.location.file.split('/').pop()
+  const fileName = shortFile(info.location.file)
   const lines = [`Its code is in ${fileName}, line ${info.location.line}.`]
   if (info.components.length) {
     const own = info.components[info.components.length - 1]
@@ -168,6 +199,7 @@ export function cardText(info: ClickInfo): { title: string; lines: string[] } {
       ? `It is drawn by the ${own} part of your app, which sits inside ${info.components.slice(0, -1).reverse().join(', inside ')}.`
       : `It is drawn by the ${own} part of your app.`)
   }
+  if (info.onServer) lines.push('Your server makes this part before the page reaches your browser.')
   for (const a of info.actions) lines.push(`When ${a.event}, your app runs ${a.handler === 'an unnamed function' ? a.handler : `the function ${a.handler}`}.`)
   if (!info.actions.length && info.element.tagName.toLowerCase() !== 'button') lines.push('It only shows things. Nothing runs when you click it.')
   return { title, lines }
@@ -264,7 +296,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   const highlight = (info: ClickInfo) => {
     const r = info.element.getBoundingClientRect()
     Object.assign(box.style, { display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
-    tag.textContent = `${info.kind} · ${info.location.file.split('/').pop()} line ${info.location.line}`
+    tag.textContent = `${info.kind} · ${shortFile(info.location.file)} line ${info.location.line}`
     Object.assign(tag.style, { display: 'block', left: `${Math.max(4, r.left)}px`, top: `${Math.max(4, r.top - 24)}px` })
   }
 
@@ -276,7 +308,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     fetch(options.clickUrl, {
       method: 'POST',
       headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ loc: `${info.location.file}:${info.location.line}:${info.location.column}`, facts: { kind: info.kind, label: info.label, components: info.components }, live }),
+      body: JSON.stringify({ loc: locKey(info.location), form: info.form ? locKey(info.form) : undefined, facts: { kind: info.kind, label: info.label, components: info.components }, live }),
     }).catch(() => {})
   }
   let config: Promise<ModelConfigLike | null> | null = null
@@ -291,7 +323,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         const res = await fetch(options.explainUrl!, {
           method: 'POST',
           headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ loc: `${info.location.file}:${info.location.line}:${info.location.column}`, facts: { kind: info.kind, label: info.label, components: info.components } }),
+          body: JSON.stringify({ loc: locKey(info.location), form: info.form ? locKey(info.form) : undefined, facts: { kind: info.kind, label: info.label, components: info.components } }),
         })
         if (!current()) return
         renderExplanation(target, res.ok ? await res.json() : null, info, slots)
@@ -356,7 +388,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
           run.disabled = true; run.textContent = 'Watching...'
           record(() => doAction(info.element), {
             attribute, windowMs: options.watchMs, ignore: host,
-            ignorePrefix: options.traceUrl ? options.traceUrl.split('/').slice(0, 2).join('/') : undefined,
+            ignorePrefix: options.ignorePrefix ?? options.traceUrl?.split('/').slice(0, 2).join('/'),
             describe: describeKind,
           }).then((rec) => {
             results.textContent = ''
@@ -375,7 +407,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       card.setAttribute('tabindex', '-1'); card.focus?.({ preventScroll: true })
       if (options.traceUrl) {
         steps.textContent = 'Reading the code behind it...'
-        loadTrace(options.traceUrl, info.location)
+        loadTrace(options.traceUrl, info.location, info.form)
           .then((trace) => {
             if (opened !== openCount) return
             renderTrace(steps, trace, details)
@@ -399,6 +431,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       tourBody.appendChild(h)
       const list = document.createElement('ol'); tourBody.appendChild(list)
       const rows = new Map<string, HTMLElement>()
+      const forms: Record<string, string> = {}
       for (const info of items) {
         const li = document.createElement('li')
         const name = document.createElement('button'); name.type = 'button'; name.className = 'tour-item'
@@ -410,6 +443,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         what.textContent = info.actions.length ? `When ${info.actions[0].event}, your app runs ${info.actions[0].handler}.` : ''
         li.append(name, what); list.appendChild(li)
         rows.set(locKey(info.location), what)
+        if (info.form) forms[locKey(info.location)] = locKey(info.form)
       }
       tourBox.style.display = 'block'
       placeMarks()
@@ -418,7 +452,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       try {
         const res = await fetch(options.tourUrl, {
           method: 'POST', headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ locs: [...rows.keys()] }),
+          body: JSON.stringify({ locs: [...rows.keys()], ...(Object.keys(forms).length ? { forms } : {}) }),
         })
         const { lines } = res.ok ? await res.json() : { lines: {} }
         for (const [loc, line] of Object.entries(lines as Record<string, string>)) { const row = rows.get(loc); if (row) row.textContent = line }
@@ -558,7 +592,7 @@ export function renderExplanation(target: HTMLElement, ex: ExplanationLike | nul
     foot.appendChild(p)
   }
   const by = document.createElement('p'); by.className = 'muted'
-  by.textContent = `Explained by ${ex.by}.` + (ex.sentFiles.length ? ` Sent: ${ex.sentFiles.map((f) => f.split('/').pop()).join(', ')}.` : '') + (ex.note ? ` ${ex.note}` : '')
+  by.textContent = `Explained by ${ex.by}.` + (ex.sentFiles.length ? ` Sent: ${ex.sentFiles.map(shortFile).join(', ')}.` : '') + (ex.note ? ` ${ex.note}` : '')
   foot.appendChild(by)
 }
 
@@ -612,8 +646,8 @@ function copyButton(label: string, text: () => string): HTMLButtonElement {
   return b
 }
 
-export async function loadTrace(url: string, loc: SourceLocation): Promise<TraceLike | null> {
-  const res = await fetch(`${url}?loc=${encodeURIComponent(`${loc.file}:${loc.line}:${loc.column}`)}`, { headers: { 'x-whats-this': '1' } })
+export async function loadTrace(url: string, loc: SourceLocation, form?: SourceLocation | null): Promise<TraceLike | null> {
+  const res = await fetch(`${url}?loc=${encodeURIComponent(locKey(loc))}${form ? `&form=${encodeURIComponent(locKey(form))}` : ''}`, { headers: { 'x-whats-this': '1' } })
   return res.ok ? res.json() : null
 }
 
@@ -635,7 +669,7 @@ export function renderTrace(target: HTMLElement, trace: TraceLike | null, filesI
   const where = trace.handlers.flatMap((h) => h.steps).filter((s) => s.fn && s.file && s.line)
   if (where.length) {
     const p = document.createElement('p')
-    p.textContent = `Code behind it: ${[...new Set(where.map((s) => `${s.fn} (${s.file!.split('/').pop()}, line ${s.line})`))].join(', ')}.`
+    p.textContent = `Code behind it: ${[...new Set(where.map((s) => `${s.fn} (${shortFile(s.file!)}, line ${s.line})`))].join(', ')}.`
     ;(filesInto ?? target).appendChild(p)
   }
 }

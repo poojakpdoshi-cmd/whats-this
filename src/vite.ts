@@ -2,9 +2,8 @@ import { loadEnv, type Plugin } from 'vite'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tagJsx, DEFAULT_ATTRIBUTE } from './tag.js'
-import { traceElement, tourLine } from './trace.js'
-import { explain, resolveModel, type ExplainOptions, type Resolved } from './explain.js'
-import { saveClick } from './clicks.js'
+import type { ExplainOptions } from './explain.js'
+import { createHandlers } from './server.js'
 
 export interface WhatsThisOptions {
   /** Attribute name written on each element. Default: data-wt-loc */
@@ -21,11 +20,12 @@ export interface WhatsThisOptions {
 
 const OVERLAY_ID = '/@whats-this/overlay'
 const RESOLVED_OVERLAY_ID = '\0whats-this-overlay'
-export const TRACE_PATH = '/__whatsthis/trace'
-export const CONFIG_PATH = '/__whatsthis/config'
-export const EXPLAIN_PATH = '/__whatsthis/explain'
-export const CLICK_PATH = '/__whatsthis/click'
-export const TOUR_PATH = '/__whatsthis/tour'
+const BASE_PATH = '/__whatsthis'
+export const TRACE_PATH = `${BASE_PATH}/trace`
+export const CONFIG_PATH = `${BASE_PATH}/config`
+export const EXPLAIN_PATH = `${BASE_PATH}/explain`
+export const CLICK_PATH = `${BASE_PATH}/click`
+export const TOUR_PATH = `${BASE_PATH}/tour`
 
 /** Path to overlay.ts when running from source, overlay.js when installed from npm. */
 function overlayModulePath(): string {
@@ -54,100 +54,9 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
       env = { ...loadEnv(config.mode, config.envDir || config.root, ''), ...process.env }
     },
     configureServer(server) {
-      // Local-only endpoint the overlay calls to learn what runs behind a click.
-      // The custom header means other websites can't read it from your browser.
-      server.middlewares.use(TRACE_PATH, (req, res) => {
-        const send = (status: number, body: unknown) => {
-          res.statusCode = status
-          res.setHeader('Content-Type', 'application/json')
-          res.setHeader('Cache-Control', 'no-store')
-          res.end(JSON.stringify(body))
-        }
-        if (req.method !== 'GET' || req.headers['x-whats-this'] !== '1') return send(403, { error: 'forbidden' })
-        const loc = new URL(req.url ?? '', 'http://localhost').searchParams.get('loc') ?? ''
-        const result = traceElement(root, loc)
-        if (!result) return send(404, { error: 'not found' })
-        send(200, result)
-      })
-
-      // Which way explanations are made. Never includes the key.
-      let resolved: Promise<Resolved> | null = null
-      let resolvedAt = 0
-      const model = () => {
-        // Look again now and then, so starting Ollama later just works.
-        if (!resolved || Date.now() - resolvedAt > 30_000) { resolved = resolveModel(options.explain, env); resolvedAt = Date.now() }
-        return resolved
-      }
-      server.middlewares.use(CONFIG_PATH, async (req, res) => {
-        if (req.headers['x-whats-this'] !== '1') { res.statusCode = 403; return res.end() }
-        const { mode, provider, model: name, sendsCode, label } = await model()
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ mode, provider, model: name, sendsCode, label }))
-      })
-      // Remembers the last clicks so your coding agent can ask about them (npx whats-this mcp).
-      server.middlewares.use(CLICK_PATH, (req, res) => {
-        if (req.method !== 'POST' || req.headers['x-whats-this'] !== '1') { req.resume(); return req.on('end', () => { res.statusCode = 403; res.end() }) }
-        let raw = ''
-        req.on('data', (c) => { raw += c; if (raw.length > 20_000) { raw = ''; req.destroy() } })
-        req.on('end', () => {
-          try {
-            const body = JSON.parse(raw)
-            const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '')
-            const loc = str(body?.loc, 300)
-            if (!traceElement(root, loc)) { res.statusCode = 404; return res.end() }
-            saveClick(root, {
-              loc,
-              facts: {
-                kind: str(body?.facts?.kind, 60) || 'a part of the page',
-                label: str(body?.facts?.label, 80),
-                components: Array.isArray(body?.facts?.components) ? body.facts.components.slice(0, 12).map((c: unknown) => str(c, 60)) : [],
-              },
-              live: Array.isArray(body?.live) ? body.live.slice(0, 12).map((l: unknown) => str(l, 200)) : [],
-              at: new Date().toISOString(),
-            })
-            res.statusCode = 204; res.end()
-          } catch { res.statusCode = 400; res.end() }
-        })
-      })
-      // One line for each interactive part of the page, for the page tour.
-      server.middlewares.use(TOUR_PATH, (req, res) => {
-        if (req.method !== 'POST' || req.headers['x-whats-this'] !== '1') { req.resume(); return req.on('end', () => { res.statusCode = 403; res.end() }) }
-        let raw = ''
-        req.on('data', (c) => { raw += c; if (raw.length > 20_000) { raw = ''; req.destroy() } })
-        req.on('end', () => {
-          let locs: unknown
-          try { locs = JSON.parse(raw)?.locs } catch { /* bad JSON */ }
-          res.setHeader('Content-Type', 'application/json')
-          if (!Array.isArray(locs)) { res.statusCode = 400; return res.end('{}') }
-          const lines: Record<string, string> = {}
-          for (const loc of locs.slice(0, 40)) if (typeof loc === 'string') { const l = tourLine(root, loc.slice(0, 300)); if (l) lines[loc] = l }
-          res.end(JSON.stringify({ lines }))
-        })
-      })
-      server.middlewares.use(EXPLAIN_PATH, (req, res) => {
-        const send = (status: number, body: unknown) => {
-          res.statusCode = status
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify(body))
-        }
-        if (req.method !== 'POST' || req.headers['x-whats-this'] !== '1') { req.resume(); return req.on('end', () => send(403, { error: 'forbidden' })) }
-        let raw = ''
-        req.on('data', (c) => { raw += c; if (raw.length > 20_000) { raw = ''; req.destroy() } })
-        req.on('end', async () => {
-          let body: any
-          try { body = JSON.parse(raw) } catch { return send(400, { error: 'bad request' }) }
-          const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '')
-          const facts = {
-            kind: str(body?.facts?.kind, 60) || 'a part of the page',
-            label: str(body?.facts?.label, 80),
-            components: Array.isArray(body?.facts?.components) ? body.facts.components.slice(0, 12).map((c: unknown) => str(c, 60)) : [],
-          }
-          const live = Array.isArray(body?.live) ? body.live.slice(0, 12).map((l: unknown) => str(l, 200)) : []
-          const trace = traceElement(root, str(body?.loc, 300))
-          if (!trace) return send(404, { error: 'not found' })
-          send(200, await explain(root, await model(), facts, trace, live))
-        })
-      })
+      // Local-only endpoints the overlay calls to learn what runs behind a click.
+      const handlers = createHandlers({ root: () => root, env: () => env, explain: options.explain })
+      for (const [name, handler] of Object.entries(handlers)) server.middlewares.use(`${BASE_PATH}/${name}`, handler)
     },
     resolveId(id) {
       if (id === OVERLAY_ID) return RESOLVED_OVERLAY_ID

@@ -4,9 +4,9 @@ Click anything in your running app and learn, in plain words, the code behind it
 
 ![The WhatsThis card for an "Add to cart" button](docs/card-shop.png)
 
-> Status: milestone 16, not yet published. Tested in real Chromium on the demo app and on a shop built the way AI app builders write apps.
+> Status: not yet published. Works with React apps that use Vite or Next.js (14, 15 and 16). Tested in real Chromium on the demo app, on a shop built the way AI app builders write apps, and on a Next.js shop.
 
-## Install (React + Vite)
+## Install
 
 The easy way, from your project's main folder:
 
@@ -14,11 +14,11 @@ The easy way, from your project's main folder:
 npx whats-this init
 ```
 
-It adds WhatsThis to your `vite.config`, asks how you'd like things explained, and can connect Claude Code and Cursor. Then run `npm install` and `npm run dev`.
+It adds WhatsThis to your `vite.config` or `next.config`, asks how you'd like things explained, and can connect Claude Code and Cursor. Then run `npm install` and `npm run dev`.
 
-If something doesn't work, `npx whats-this doctor` checks your setup and says, in plain words, what to fix (for example: the plugin isn't in `vite.config`, React is too old, no AI model was found, or your API key file isn't ignored by git).
+If something doesn't work, `npx whats-this doctor` checks your setup and says, in plain words, what to fix (for example: WhatsThis isn't in your `vite.config` or `next.config`, React is too old, no AI model was found, or your API key file isn't ignored by git).
 
-Or by hand:
+### By hand: React + Vite
 
 ```sh
 npm i -D whats-this
@@ -34,6 +34,26 @@ export default defineConfig({
   plugins: [whatsThis(), react()],
 })
 ```
+
+### By hand: Next.js
+
+```sh
+npm i whats-this
+```
+
+```ts
+// next.config.ts (or .mjs)
+import type { NextConfig } from 'next'
+import withWhatsThis from 'whats-this/next'
+
+const nextConfig: NextConfig = {}
+
+export default withWhatsThis(nextConfig)
+```
+
+With `next.config.js` and `module.exports`, use `const withWhatsThis = require('whats-this/next')`. If you wrap your config in other tools too, keep `withWhatsThis(...)` on the outside. It's a normal dependency here, not a dev one, because `next start` reads `next.config` on your live server. There it does nothing: it hands your config back unchanged.
+
+### Then
 
 Start your app (`npm run dev`), then:
 
@@ -75,7 +95,7 @@ ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY=...
 WHATSTHIS_API_KEY=... WHATSTHIS_PROVIDER=openai WHATSTHIS_BASE_URL=https://openrouter.ai/api/v1 WHATSTHIS_MODEL=...
 ```
 
-Or in `vite.config.ts`: `whatsThis({ explain: { mode: 'local' } })`, `mode: 'off'`, or `{ provider: 'openai', model: '...' }`. Your key stays on your dev server and is never sent to the browser. Model names change often, so check your provider's list if a default stops working.
+Or in `vite.config.ts`: `whatsThis({ explain: { mode: 'local' } })` (in Next.js: `withWhatsThis(nextConfig, { explain: { mode: 'local' } })`), `mode: 'off'`, or `{ provider: 'openai', model: '...' }`. Your key stays on your dev server and is never sent to the browser. Model names change often, so check your provider's list if a default stops working.
 
 Each risk has a **Copy a fix prompt** button. It copies a short message you can paste into Cursor, Claude, Lovable, Bolt or any AI coding tool, naming the thing you clicked, its files and the problem, and asking for the smallest fix and a plain-words summary. **Copy a question for your AI** does the same for "explain this to me".
 
@@ -103,6 +123,29 @@ Tested on a shop with TypeScript, React Router, a shadcn-style `ui/button`, a ca
 
 Turn component tagging off with `whatsThis({ components: false })` if a component of yours complains about an unknown `data-wt-loc` prop.
 
+## Next.js
+
+![The WhatsThis card for a newsletter button in a Next.js app](docs/card-next.png)
+
+Everything above works in Next.js too: Alt + click, **Do it for real and watch**, the page tour and the plain-words cards. On top of that:
+
+- **Server actions** (`<form action={save}>`, `useActionState`, or called from a click) are followed onto your server: which function runs, which database table changes (Prisma, Drizzle, SQL or Supabase), which page you land on.
+- **Your own API** (`fetch('/api/orders')`) is followed into the file that answers it, like `app/api/orders/route.ts` or `pages/api/orders.ts`.
+- **Parts made on the server** say so, and "drawn by" still names your pages and components (on Next.js 15 and 16; version 14 names only the parts that run in the browser).
+- **What could break** adds two checks: an error on the server that would replace the whole page, and a server function that changes or deletes data with no login check in it.
+
+| | App Router | Pages Router |
+|---|---|---|
+| Next.js 16 and 15 (Turbopack or webpack) | works | works |
+| Next.js 14 (`next dev`) | works | works |
+| Next.js 14 with `--turbo` | off, and it says so | off, and it says so |
+
+In the Pages Router, code in `getServerSideProps` and `getStaticProps` is not explained yet.
+
+How it fits in: in `next dev` only, a small step tags your files as Next.js compiles them, and the overlay talks to addresses under `/_next/static/__whatsthis` on your own dev server. `next build` and `next start` are untouched. If a login check of yours (`proxy.ts` or `middleware.ts`) also covers `/_next/static`, leave that path out of it, as the Next.js docs suggest.
+
+Options go second: `withWhatsThis(nextConfig, { hint: false, components: false })`.
+
 ## How the steps are found
 
 WhatsThis reads your code to find the steps. It spots server calls (`fetch`, axios), Supabase tables, browser storage, page changes, screen updates (`useState`) and functions from your other files. Nothing is sent anywhere: the steps come from your own dev server.
@@ -111,7 +154,7 @@ WhatsThis reads your code to find the steps. It spots server calls (`fetch`, axi
 
 Options: `whatsThis({ overlay: false })` keeps only the tags, `whatsThis({ hint: false })` hides the first-time tip.
 
-Behind the scenes, in dev every HTML element gets an attribute like `data-wt-loc="src/components/Checkout.tsx:42:7"`. Production builds (`vite build`) are untouched.
+Behind the scenes, in dev every HTML element gets an attribute like `data-wt-loc="src/components/Checkout.tsx:42:7"`. Production builds (`vite build`, `next build`) are untouched.
 
 ## How it works
 
@@ -131,8 +174,9 @@ Open the page, hold Alt and click **Pay now**. Press **Do it for real and watch*
 
 ```sh
 npm install
-npm test           # unit tests, overlay tests on React 18 + 19 (jsdom), Vite dev and build tests
+npm test           # unit tests, overlay tests on React 18 + 19 (jsdom), Vite dev and build tests, Next.js config tests
 WT_CHROMIUM=/path/to/chrome npm run test:e2e   # real-browser tests; they fail (not skip) without WT_CHROMIUM
+                   # the Next.js ones download Next.js 14, 15 and 16 into a temporary folder first
 npm run dev:example
 ```
 

@@ -6,7 +6,7 @@
 import ts from 'typescript'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseLoc } from './loc.js'
+import { parseLoc, shortFile } from './loc.js'
 
 export interface TraceStep {
   kind: 'run' | 'call' | 'state' | 'network' | 'database' | 'storage' | 'navigate' | 'prop' | 'popup' | 'prevent' | 'package'
@@ -21,6 +21,8 @@ export interface TraceStep {
   state?: string
   file?: string
   line?: number
+  /** True when this runs on your server (server actions, API routes), not in the browser. */
+  server?: boolean
 }
 
 export interface HandlerTrace {
@@ -33,6 +35,10 @@ export interface TraceResult {
   line: number
   handlers: HandlerTrace[]
   files: string[]
+  /** For forms: whether a button in it turns itself off while the form is being sent. */
+  guarded?: boolean
+  /** An error on the server shows Next.js's error screen, not silence. */
+  errorScreen?: boolean
 }
 
 const SOURCE_EXT = ['.tsx', '.ts', '.jsx', '.js']
@@ -83,12 +89,15 @@ export function safeProjectPath(root: string, rel: string): string | null {
   return abs
 }
 
+const isAlias = (spec: string) => spec.startsWith('@/') || spec.startsWith('~/')
+
 function resolveModule(root: string, fromAbs: string, spec: string): string | null {
-  let base: string
-  if (spec.startsWith('.')) base = path.resolve(path.dirname(fromAbs), spec)
-  else if (spec.startsWith('@/') || spec.startsWith('~/')) base = path.resolve(root, 'src', spec.slice(2))
+  let bases: string[]
+  if (spec.startsWith('.')) bases = [path.resolve(path.dirname(fromAbs), spec)]
+  // Vite apps point @/ at src/. Next.js apps point it at src/ or at the main folder.
+  else if (isAlias(spec)) bases = [path.resolve(root, 'src', spec.slice(2)), path.resolve(root, spec.slice(2))]
   else return null
-  const tries = [base, ...SOURCE_EXT.map((e) => base + e), ...SOURCE_EXT.map((e) => path.join(base, 'index' + e))]
+  const tries = bases.flatMap((base) => [base, ...SOURCE_EXT.map((e) => base + e), ...SOURCE_EXT.map((e) => path.join(base, 'index' + e))])
   for (const t of tries) {
     if (fs.existsSync(t) && fs.statSync(t).isFile()) return safeProjectPath(root, path.relative(root, t))
   }
@@ -112,6 +121,10 @@ interface Scope {
   functions: Map<string, FnNode[]>
   imports: Map<string, { spec: string; name: string }>
   setters: Map<string, string>
+  /** State that starts as a number: useState(0) */
+  numbers: Set<string>
+  /** Another name for a function: useActionState(save) gives formAction, save.bind(null, id) gives saveThis. */
+  aliases: Map<string, ts.Expression>
   params: Set<string>
   /** Functions that come out of hooks: const { addItem } = useCart() */
   hooks: Map<string, HookRef>
@@ -121,8 +134,27 @@ interface Scope {
 
 const BUILTIN_HOOKS = /^use(State|Reducer|Ref|Memo|Callback|Effect|LayoutEffect|Id|Transition|DeferredValue|Navigate|Params|Location|SearchParams)$/
 
+/** save.bind(null, id) -> save */
+function boundFunction(node: ts.Expression): ts.Expression | null {
+  return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'bind' ? node.expression.expression : null
+}
+
+const startsWithDirective = (statements: ts.NodeArray<ts.Statement> | undefined, text: string) => {
+  for (const st of statements ?? []) {
+    if (!ts.isExpressionStatement(st) || !ts.isStringLiteral(st.expression)) return false
+    if (st.expression.text === text) return true
+  }
+  return false
+}
+
+/** A "server action": marked "use server" at the top of its file or of the function itself. */
+function isServerAction(fn: ts.Node): boolean {
+  const body = (fn as any).body as ts.Node | undefined
+  return startsWithDirective(fn.getSourceFile().statements, 'use server') || (!!body && ts.isBlock(body) && startsWithDirective(body.statements, 'use server'))
+}
+
 function scan(sf: ts.SourceFile): Scope {
-  const scope: Scope = { functions: new Map(), imports: new Map(), setters: new Map(), params: new Set(), hooks: new Map(), hookObjects: new Map() }
+  const scope: Scope = { functions: new Map(), imports: new Map(), setters: new Map(), numbers: new Set(), aliases: new Map(), params: new Set(), hooks: new Map(), hookObjects: new Map() }
   const addFn = (name: string, fn: FnNode) => scope.functions.set(name, [...(scope.functions.get(name) ?? []), fn])
   const visit = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -165,8 +197,22 @@ function scan(sf: ts.SourceFile): Scope {
         /^use(State|Reducer)$/.test(node.initializer.expression.getText(sf).replace(/^React\./, ''))) {
       const [value, setter] = node.name.elements
       if (setter && ts.isBindingElement(setter) && ts.isIdentifier(setter.name)) {
-        scope.setters.set(setter.name.text, value && ts.isBindingElement(value) && ts.isIdentifier(value.name) ? value.name.text : 'a value')
+        const name = value && ts.isBindingElement(value) && ts.isIdentifier(value.name) ? value.name.text : 'a value'
+        scope.setters.set(setter.name.text, name)
+        const start = node.initializer.arguments[0]
+        if (start && ts.isNumericLiteral(start)) scope.numbers.add(name)
       }
+    }
+    // const [state, formAction, pending] = useActionState(save, null)
+    if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name) && node.initializer && ts.isCallExpression(node.initializer) &&
+        /^(React\.)?use(ActionState|FormState)$/.test(node.initializer.expression.getText(sf))) {
+      const action = node.name.elements[1]
+      if (action && ts.isBindingElement(action) && ts.isIdentifier(action.name) && node.initializer.arguments[0]) scope.aliases.set(action.name.text, node.initializer.arguments[0])
+    }
+    // const saveThis = save.bind(null, id)
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const base = boundFunction(node.initializer)
+      if (base) scope.aliases.set(node.name.text, base)
     }
     if (ts.isParameter(node)) {
       if (ts.isObjectBindingPattern(node.name)) for (const el of node.name.elements) if (ts.isIdentifier(el.name)) scope.params.add(el.name.text)
@@ -214,7 +260,7 @@ export function whereFor(url: string): string {
  * What a person would *see* when a piece of state changes, guessed from its name.
  * "open" -> something opens or closes; "paying" -> a busy label; "items" -> a list changes.
  */
-export function stateText(name: string, who = 'It'): string {
+export function stateText(name: string, who = 'It', isNumber = false): string {
   const n = name.toLowerCase()
   if (/open|show|visible|expanded|collapsed|modal|dialog|menu|drawer|popup|toggle/.test(n)) return `${who} opens or closes something on the page, like a pop-up or a menu ("${name}").`
   if (/load|pending|paying|submitting|saving|sending|busy|fetching|working/.test(n)) return `${who} shows that it's working, like a "Loading..." label ("${name}").`
@@ -223,7 +269,8 @@ export function stateText(name: string, who = 'It'): string {
   if (/^(text|email|value|input|query|search|name|password|message|title|note|draft)/.test(n) || /^new[A-Z]/.test(name)) return `${who} keeps what you typed ("${name}").`
   if (/count|total|qty|quantity|amount|score|page|step|index/.test(n)) return `${who} changes a number shown on the page ("${name}").`
   if (/^(is|has|show|can|should)[A-Z_]/.test(name) || /enabled$|active$|mode$/.test(n)) return `${who} turns "${name}" on or off, and the page updates to match.`
-  if (/(list|items|data|cart|results)$/.test(n) || (/[a-z][^su]s$/.test(n) && !/(progress|status|address|focus|access|class|bonus|canvas)$/.test(n))) return `${who} changes the "${name}" list you see on the page.`
+  // "likes" is a list, unless it starts as a number: useState(0)
+  if (/(list|items|data|cart|results)$/.test(n) || (/[a-z][^su]s$/.test(n) && !/(progress|status|address|focus|access|class|bonus|canvas)$/.test(n))) return isNumber ? `${who} changes a number shown on the page ("${name}").` : `${who} changes the "${name}" list you see on the page.`
   return `${who} changes "${name}", and the page updates to match.`
 }
 
@@ -235,14 +282,91 @@ const UI_PARTS: [RegExp, string][] = [
   [/^(Accordion|Collapsible)/, 'a section that shows or hides more'],
 ]
 
+const serverWhere = (name: string) => `your server (the code called "${name}")`
 const PROP_TEXT = (name: string) => `It lets the part of the app around it decide what happens ("${name}").`
 
-function networkText(method: string, url: string, depth: number): string {
+function networkText(method: string, url: string, depth: number, server = false): string {
+  if (server) return method === 'GET' ? `Your server asks another server for data: GET ${url}` : `Your server sends data to another server: ${method} ${url}`
   const who = depth ? 'That' : 'It'
   return method === 'GET' ? `${who} asks a server for data: GET ${url}` : `${who} sends data to a server: ${method} ${url}`
 }
 
 const DB_WORDS: Record<string, string> = { insert: 'adds a new row to', upsert: 'saves a row in', update: 'changes rows in', delete: 'deletes rows from', select: 'reads rows from' }
+
+// Prisma's names for the same things: prisma.order.create(...)
+const PRISMA_WORDS: Record<string, string> = {
+  create: 'adds a new row to', createMany: 'adds new rows to', upsert: 'saves a row in', update: 'changes a row in', updateMany: 'changes rows in',
+  delete: 'deletes a row from', deleteMany: 'deletes rows from', findMany: 'reads rows from', findUnique: 'reads a row from', findFirst: 'reads a row from', count: 'counts the rows in',
+}
+const SQL = /^\s*(insert\s+into|update|delete\s+from|select\b[\s\S]*?\bfrom)\s+["'`]?([\w.]+)/i
+const SQL_WORDS: Record<string, string> = { insert: DB_WORDS.insert, update: DB_WORDS.update, delete: DB_WORDS.delete, select: DB_WORDS.select }
+
+/** Database work done with Prisma, Drizzle or SQL: which table, and what happens to it. */
+function databaseWork(sf: ts.SourceFile, node: ts.Node): { table: string; words: string } | null {
+  let sql = ''
+  if (ts.isTaggedTemplateExpression(node) && /(^|\.)sql$/.test(node.tag.getText(sf))) sql = node.template.getText(sf).slice(1, -1)
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+    const { expression: obj, name } = node.expression
+    const arg = node.arguments[0]
+    if (/^(query|execute|run|prepare)$/.test(name.text) && arg && (ts.isStringLiteralLike(arg) || ts.isTemplateExpression(arg))) sql = arg.getText(sf).slice(1, -1)
+    if (ts.isPropertyAccessExpression(obj) && /^(prisma|db|database|tx)$/.test(obj.expression.getText(sf)) && Object.hasOwn(PRISMA_WORDS, name.text)) {
+      return { table: obj.name.text, words: PRISMA_WORDS[name.text] }
+    }
+    if (/^(db|database|tx)$/.test(obj.getText(sf)) && /^(insert|update|delete)$/.test(name.text) && arg && ts.isIdentifier(arg)) return { table: arg.text, words: DB_WORDS[name.text] }
+    if (name.text === 'from' && /^(db|database|tx)\s*\.select/.test(obj.getText(sf)) && arg && ts.isIdentifier(arg)) return { table: arg.text, words: DB_WORDS.select }
+  }
+  const m = SQL.exec(sql)
+  return m ? { table: m[2], words: SQL_WORDS[m[1].toLowerCase().split(/\s/)[0]] } : null
+}
+
+/** Next.js helpers that need no line of their own on the card. */
+const NEXT_QUIET = /^(next\/|react$|react-dom$)/
+
+/** Finds the file that answers "/api/orders/…" in a Next.js app, and the function in it for this method. */
+function resolveRoute(ctx: Ctx, url: string, method: string): Resolved | null {
+  if (!url.startsWith('/') || url.startsWith('//')) return null
+  const segments = url.split(/[?#]/)[0].split('/').filter(Boolean)
+  if (segments.some((s) => s === '..' || s === '.')) return null
+  const dirs = (dir: string) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) } catch { return [] } }
+  const file = (dir: string, name: string) => SOURCE_EXT.map((e) => path.join(dir, name + e)).find((f) => fs.existsSync(f)) ?? null
+  const appRoute = (dir: string, rest: string[]): string | null => {
+    const names = dirs(dir)
+    const groups = names.filter((n) => /^\(.*\)$/.test(n))
+    if (!rest.length) return file(dir, 'route') ?? first(groups, (g) => appRoute(path.join(dir, g), rest)) ?? first(names.filter((n) => n.startsWith('[[...')), (n) => file(path.join(dir, n), 'route'))
+    return (names.includes(rest[0]) ? appRoute(path.join(dir, rest[0]), rest.slice(1)) : null)
+      ?? first(groups, (g) => appRoute(path.join(dir, g), rest))
+      ?? first(names.filter((n) => /^\[[^.[]+\]$/.test(n)), (n) => appRoute(path.join(dir, n), rest.slice(1)))
+      ?? first(names.filter((n) => /^\[\[?\.\.\./.test(n)), (n) => file(path.join(dir, n), 'route'))
+  }
+  const pageRoute = (dir: string, rest: string[]): string | null => {
+    if (!rest.length) return file(dir, 'index')
+    const last = rest.length === 1
+    const names = [rest[0], ...dirs(dir).filter((n) => /^\[[^.]+\]$/.test(n))]
+    if (last) {
+      const params = (() => { try { return fs.readdirSync(dir) } catch { return [] } })().filter((f) => /^\[[^.]+\]\.[jt]sx?$/.test(f)).map((f) => path.join(dir, f))
+      const hit = file(dir, rest[0]) ?? params[0]
+      if (hit) return hit
+    }
+    return first(names, (n) => pageRoute(path.join(dir, n), rest.slice(1)))
+  }
+  for (const base of ['app', 'src/app', 'pages', 'src/pages']) {
+    const inApp = base.endsWith('app')
+    if (!inApp && segments[0] !== 'api') continue
+    const hit = inApp ? appRoute(path.join(ctx.root, base), segments) : pageRoute(path.join(ctx.root, base), segments)
+    const abs = hit && safeProjectPath(ctx.root, path.relative(ctx.root, hit))
+    const info = abs ? readSource(ctx.root, abs) : null
+    if (!info) continue
+    const scope = scan(info.sf)
+    const fn = findExport(info.sf, scope, inApp ? method : 'default')
+    if (fn) return { info, scope, fn }
+  }
+  return null
+}
+
+function first<T, R>(list: T[], look: (item: T) => R | null): R | null {
+  for (const item of list) { const hit = look(item); if (hit) return hit }
+  return null
+}
 
 interface Ctx {
   root: string
@@ -250,32 +374,63 @@ interface Ctx {
   seen: Set<ts.Node>
 }
 
-function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, depth: number): TraceStep[] {
+function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, depth: number, server = false): TraceStep[] {
   const steps: TraceStep[] = []
   const sf = file.sf
   // One line per thing: the same screen change done by a called function isn't repeated.
   const push = (s: TraceStep) => {
     if (steps.some((x) => x.text === s.text || (s.state && x.state === s.state))) return
-    steps.push(s)
+    steps.push(server ? { ...s, server } : s)
   }
-  const who = depth ? 'That' : 'It'
+  const who = server ? 'Your server' : depth ? 'That' : 'It'
+  // Code on your server is followed one step further: the real work is often in a helper like lib/db.ts.
+  const follow = !depth || (server && depth < 2)
+  const network = (method: string, url: string) => {
+    push({ kind: 'network', depth, where: server ? undefined : whereFor(url), text: networkText(method, url, depth, server) })
+    const route = server ? null : resolveRoute(ctx, url, method)
+    if (!route || ctx.seen.has(route.fn)) return
+    ctx.seen.add(route.fn); ctx.files.add(route.info.rel)
+    push({ kind: 'call', depth: 1, server: true, fn: method, file: route.info.rel, line: lineOf(route.info.sf, route.fn), text: `Your server answers that with the code in ${route.info.rel}.` })
+    stepsOfFunction(ctx, route.info, route.scope, route.fn, 1, true).forEach(push)
+  }
+  const serverAction = (name: string, info: FileInfo, tScope: Scope, action: ts.Node) => {
+    ctx.files.add(info.rel)
+    if (ctx.seen.has(action)) return
+    ctx.seen.add(action)
+    push({ kind: 'call', depth, server: true, where: serverWhere(name), fn: name, file: info.rel, line: lineOf(info.sf, action), text: `${depth ? 'That' : 'It'} runs "${name}" on your server.` })
+    stepsOfFunction(ctx, info, tScope, action, 1, true).forEach(push)
+  }
 
   const visit = (node: ts.Node) => {
+    // setLikes(await like(id)): the waiting happens first, so it comes first on the card too.
+    const waits = ts.isCallExpression(node) && node.arguments.some(ts.isAwaitExpression)
+    if (waits) ts.forEachChild(node, visit)
+    work(node)
+    if (!waits) ts.forEachChild(node, visit)
+  }
+  const work = (node: ts.Node) => {
+    const db = databaseWork(sf, node)
+    if (db) {
+      push({ kind: 'database', depth, where: /^(reads|counts)/.test(db.words) ? undefined : `the "${db.table}" table in your database`, text: `${who} ${db.words} the "${db.table}" table in your database.` })
+      return
+    }
     if (ts.isCallExpression(node)) {
       const callee = node.expression
       const text = callee.getText(sf)
       if (ts.isIdentifier(callee)) {
         const name = callee.text
-        if (name === 'fetch') { const url = stringArg(sf, node.arguments[0]); push({ kind: 'network', depth, where: whereFor(url), text: networkText(methodOf(sf, node.arguments[1]), url, depth) }) }
+        if (name === 'fetch') network(methodOf(sf, node.arguments[1]), stringArg(sf, node.arguments[0]))
+        else if (/^(redirect|permanentRedirect)$/.test(name) && scope.imports.get(name)?.spec === 'next/navigation') push({ kind: 'navigate', depth, text: `${who} takes you to another page: ${stringArg(sf, node.arguments[0])}` })
+        else if (/^(revalidatePath|revalidateTag|updateTag)$/.test(name)) push({ kind: 'state', depth, text: `${who} refreshes ${name === 'revalidatePath' ? `the page ${stringArg(sf, node.arguments[0])}` : 'the pages that use this data'}, so you see the new data.` })
         else if (name === 'toast') push({ kind: 'popup', depth, text: `${who} shows a short message on the screen (a "toast").` })
         else if (name === 'setTheme') push({ kind: 'state', depth, state: 'theme', text: `${who} switches the color theme (light or dark).` })
-        else if (scope.setters.has(name)) push({ kind: 'state', depth, state: scope.setters.get(name), text: stateText(scope.setters.get(name)!, who) })
+        else if (scope.setters.has(name)) push({ kind: 'state', depth, state: scope.setters.get(name), text: stateText(scope.setters.get(name)!, who, scope.numbers.has(scope.setters.get(name)!)) })
         else if (name === 'set' && scope.params.has('set')) push({ kind: 'state', depth, text: `${who} updates data shared across your app, so every part of the page that shows it changes too.` })
         else if (scope.hooks.has(name) && !depth) {
           const ref = scope.hooks.get(name)!
           const r = resolveHook(ctx, file, scope, ref, ref.prop)
           const pkg = scope.imports.get(ref.hook)?.spec
-          if (!r && pkg && !pkg.startsWith('.') && !pkg.startsWith('@/') && !pkg.startsWith('~/')) {
+          if (!r && pkg && !pkg.startsWith('.') && !isAlias(pkg)) {
             push({ kind: 'package', depth, text: `It runs "${name}" from the "${pkg}" package.` })
           }
           if (r && !ctx.seen.has(r.fn)) {
@@ -293,24 +448,26 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
             const info = readSource(ctx.root, target)
             const tScope = info && scan(info.sf)
             const exported = info && tScope && findExport(info.sf, tScope, imp.name)
-            if (info && tScope && exported) {
+            if (info && tScope && exported && !server && isServerAction(exported)) serverAction(name, info, tScope, exported)
+            else if (info && tScope && exported) {
               ctx.files.add(info.rel)
-              if (!depth) {
-                push({ kind: 'call', depth, fn: name, file: info.rel, line: lineOf(info.sf, exported), text: `It runs "${name}" from another file (${info.rel.split('/').pop()}).` })
-                if (!ctx.seen.has(exported)) { ctx.seen.add(exported); stepsOfFunction(ctx, info, tScope, exported, 1).forEach(push) }
+              if (follow) {
+                push({ kind: 'call', depth, fn: name, file: info.rel, line: lineOf(info.sf, exported), text: `It runs "${name}" from another file (${shortFile(info.rel)}).` })
+                if (!ctx.seen.has(exported)) { ctx.seen.add(exported); stepsOfFunction(ctx, info, tScope, exported, depth + 1, server).forEach(push) }
               }
             }
-          } else if (!imp.spec.startsWith('.') && !depth) {
+          } else if (!imp.spec.startsWith('.') && !isAlias(imp.spec) && !depth && !NEXT_QUIET.test(imp.spec)) {
             push({ kind: 'package', depth, text: `It uses ${name} from the "${imp.spec}" package.` })
           }
         } else if (scope.params.has(name) && /^on[A-Z]/.test(name)) {
           if (!depth) push({ kind: 'prop', depth, text: PROP_TEXT(name) })
-        } else if (!depth) {
+        } else if (follow) {
           const local = nearestFn(scope, name, node.pos)
-          if (local && !ctx.seen.has(local)) {
+          if (local && !server && isServerAction(local)) serverAction(name, file, scope, local)
+          else if (local && !ctx.seen.has(local)) {
             ctx.seen.add(local)
             push({ kind: 'call', depth, fn: name, file: file.rel, line: lineOf(sf, local), text: `It runs "${name}".` })
-            stepsOfFunction(ctx, file, scope, local, 1).forEach(push)
+            stepsOfFunction(ctx, file, scope, local, depth + 1, server).forEach(push)
           }
         }
       } else if (ts.isPropertyAccessExpression(callee)) {
@@ -318,6 +475,14 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
         const prop = callee.name.text
         if (obj === 'toast' && /^(success|error|info|warning|message|loading|promise)$/.test(prop)) {
           push({ kind: 'popup', depth, text: `${who} shows a short message on the screen (a "toast").` })
+        } else if (/^(router|history)$/.test(obj) && /^(push|replace|back|refresh)$/.test(prop)) {
+          push({ kind: 'navigate', depth, text: prop === 'back' ? `${who} takes you back to the page before.` : prop === 'refresh' ? `${who} asks your server for a fresh copy of this page.` : `${who} takes you to another page: ${stringArg(sf, node.arguments[0])}` })
+        } else if (prop === 'set' && /cookie/i.test(obj)) {
+          push({ kind: 'storage', depth, text: `${who} saves a cookie called "${stringArg(sf, node.arguments[0])}", a small note this browser keeps.` })
+        } else if (/(\.emails\.send|\.sendMail)$/.test(text)) {
+          push({ kind: 'network', depth, where: 'an email service', text: `${who} sends an email.` })
+        } else if (/^stripe\.checkout\.sessions\.create$/.test(text)) {
+          push({ kind: 'network', depth, where: 'Stripe, a payment service', text: `${who} starts a Stripe payment page.` })
         } else if (scope.hookObjects.has(obj) && !depth) {
           const ref = scope.hookObjects.get(obj)!
           const r = resolveHook(ctx, file, scope, ref, prop)
@@ -332,13 +497,10 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
           const prep = verb === 'removes' ? 'from' : 'in'
           push({ kind: 'storage', depth, where: verb === 'saves' ? `this browser's own storage (under "${what}")` : undefined, text: `${who} ${verb} "${what}" ${prep} this browser's storage.` })
         } else if (/^(axios|api|http|client)$/.test(obj) && /^(get|post|put|patch|delete)$/.test(prop)) {
-          const url = stringArg(sf, node.arguments[0])
-          push({ kind: 'network', depth, where: whereFor(url), text: networkText(prop.toUpperCase(), url, depth) })
+          network(prop.toUpperCase(), stringArg(sf, node.arguments[0]))
         } else if (prop in DB_WORDS && text.includes('.from(')) {
           const m = /\.from\(\s*['"`]([^'"`]+)['"`]/.exec(text)
           push({ kind: 'database', depth, where: `the "${m?.[1] ?? 'a'}" table in your database`, text: `${who} ${DB_WORDS[prop]} the "${m?.[1] ?? 'a'}" table in your database.` })
-        } else if (/^(router|history)$/.test(obj) && /^(push|replace)$/.test(prop)) {
-          push({ kind: 'navigate', depth, text: `${who} takes you to another page: ${stringArg(sf, node.arguments[0])}` })
         } else if (prop === 'preventDefault' && !depth) {
           push({ kind: 'prevent', depth, text: 'It stops the browser from doing its usual thing (like reloading the page when a form is sent).' })
         } else if (obj === 'props' && /^on[A-Z]/.test(prop) && !depth) {
@@ -346,7 +508,6 @@ function stepsOfFunction(ctx: Ctx, file: FileInfo, scope: Scope, fn: ts.Node, de
         }
       }
     }
-    ts.forEachChild(node, visit)
   }
   const body = (fn as any).body ?? fn
   visit(body)
@@ -425,8 +586,24 @@ function findElement(sf: ts.SourceFile, line: number, column: number): ts.JsxOpe
   return found
 }
 
-/** Trace what runs for the element at "src/App.tsx:20:5". Returns null when the location can't be read. */
-export function traceElement(root: string, loc: string): TraceResult | null {
+/**
+ * Trace what runs for the element at "src/App.tsx:20:5". Returns null when the location can't be read.
+ * formLoc is the form around it on the page, for submit buttons that live in a file of their own.
+ */
+export function traceElement(root: string, loc: string, formLoc?: string | null): TraceResult | null {
+  const own = traceOne(root, loc)
+  if (!own || own.handlers.length || !formLoc) return own
+  const form = traceOne(root, formLoc)
+  if (!form?.handlers.length) return own
+  return {
+    ...form, file: own.file, line: own.line, files: [...new Set([...own.files, ...form.files])],
+    handlers: form.handlers.filter((h) => h.event === EVENTS.onSubmit).map((h) => ({ ...h, event: SENDS_FORM })),
+  }
+}
+
+const SENDS_FORM = 'When you click it, it sends the form'
+
+function traceOne(root: string, loc: string): TraceResult | null {
   const parsed = parseLoc(loc)
   if (!parsed) return null
   const abs = safeProjectPath(root, parsed.file)
@@ -439,7 +616,18 @@ export function traceElement(root: string, loc: string): TraceResult | null {
   const ctx: Ctx = { root, files: new Set([file.rel]), seen: new Set() }
   const handlers: HandlerTrace[] = []
 
+  let viaAction = false
+  const runs = (name: string, info: FileInfo, fnScope: Scope, fn: ts.Node, browserText: string): TraceStep[] => {
+    ctx.seen.add(fn); ctx.files.add(info.rel)
+    const server = isServerAction(fn)
+    viaAction ||= server
+    return [{ kind: 'run', depth: 0, fn: name, file: info.rel, line: lineOf(info.sf, fn), text: server ? `Your app sends what's in it to your server, which runs "${name}".` : browserText, ...(server ? { server, where: serverWhere(name) } : {}) },
+      ...stepsOfFunction(ctx, info, fnScope, fn, 0, server)]
+  }
   const stepsFor = (expr: ts.Expression, at: number): TraceStep[] => {
+    const bound = boundFunction(expr)
+    if (bound) return stepsFor(bound, at)
+    if (ts.isIdentifier(expr) && scope.aliases.has(expr.text)) return stepsFor(scope.aliases.get(expr.text)!, at)
     if (ts.isIdentifier(expr)) {
       if (scope.hooks.has(expr.text)) {
         const ref = scope.hooks.get(expr.text)!
@@ -453,27 +641,19 @@ export function traceElement(root: string, loc: string): TraceResult | null {
         return [{ kind: 'prop', depth: 0, text: PROP_TEXT(expr.text) }]
       }
       const fn = nearestFn(scope, expr.text, at)
-      if (fn) {
-        ctx.seen.add(fn)
-        return [{ kind: 'run', depth: 0, fn: expr.text, file: file.rel, line: lineOf(file.sf, fn), text: `Your app runs "${expr.text}".` },
-          ...stepsOfFunction(ctx, file, scope, fn, 0)]
-      }
+      if (fn) return runs(expr.text, file, scope, fn, `Your app runs "${expr.text}".`)
       if (scope.imports.has(expr.text)) {
         const imp = scope.imports.get(expr.text)!
         const target = resolveModule(root, file.abs, imp.spec)
         const info = target ? readSource(root, target) : null
         const tScope = info ? scan(info.sf) : null
         const exported = info && tScope ? findExport(info.sf, tScope, imp.name) : null
-        if (info && tScope && exported) {
-          ctx.files.add(info.rel)
-          ctx.seen.add(exported)
-          return [{ kind: 'run', depth: 0, fn: expr.text, file: info.rel, line: lineOf(info.sf, exported), text: `Your app runs "${expr.text}" from another file (${info.rel.split('/').pop()}).` },
-            ...stepsOfFunction(ctx, info, tScope, exported, 0)]
-        }
+        if (info && tScope && exported) return runs(expr.text, info, tScope, exported, `Your app runs "${expr.text}" from another file (${shortFile(info.rel)}).`)
       }
       return []
     }
     if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+      if (isServerAction(expr)) return runs('the code written on it', file, scope, expr, '')
       return [{ kind: 'run', depth: 0, fn: 'the code written on it', file: file.rel, line: lineOf(file.sf, expr), text: 'Your app runs a few lines written right on it.' },
         ...stepsOfFunction(ctx, file, scope, expr, 0)]
     }
@@ -494,24 +674,36 @@ export function traceElement(root: string, loc: string): TraceResult | null {
     return null
   }
 
+  // Keep the card readable: six steps, then a count of the rest.
+  const addHandler = (event: string, steps: TraceStep[]) => {
+    if (steps.length > 7) steps = [...steps.slice(0, 6), { kind: 'call', depth: 0, text: `It also does ${steps.length - 6} more small things (see the code).` }]
+    if (steps.length) handlers.push({ event, steps })
+  }
   for (const attr of el.attributes.properties) {
     if (!ts.isJsxAttribute(attr) || !attr.initializer || !ts.isJsxExpression(attr.initializer) || !attr.initializer.expression) continue
     const name = attr.name.getText(file.sf)
-    if (!/^on[A-Z]/.test(name)) continue
-    const event = EVENTS[name] ?? `When the "${name.slice(2).toLowerCase()}" event happens`
-    let steps = stepsFor(attr.initializer.expression, attr.pos)
-    // Keep the card readable: six steps, then a count of the rest.
-    if (steps.length > 7) steps = [...steps.slice(0, 6), { kind: 'call', depth: 0, text: `It also does ${steps.length - 6} more small things (see the code).` }]
-    if (steps.length) handlers.push({ event, steps })
+    // <form action={save}> and <button formAction={save}>: React runs the function when the form is sent.
+    const event = name === 'action' ? EVENTS.onSubmit : name === 'formAction' ? EVENTS.onClick
+      : /^on[A-Z]/.test(name) ? EVENTS[name] ?? `When the "${name.slice(2).toLowerCase()}" event happens` : null
+    if (event) addHandler(event, stepsFor(attr.initializer.expression, attr.pos))
   }
 
   const tag = el.tagName.getText(file.sf)
   if (!handlers.length) {
     // Links: <Link to="/cart">, <NavLink>, <a href>.
-    const to = literal(attrValue(el, 'to')) ?? literal(attrValue(el, 'href'))
-    if (to && /^(a|Link|NavLink)$|Link$/.test(tag)) {
-      const outside = /^https?:\/\//.test(to)
-      handlers.push({ event: 'When you click it', steps: [{ kind: 'navigate', depth: 0, where: outside ? whereFor(to) : undefined, text: outside ? `It opens another website: ${to}` : `It takes you to another page: ${to}` }] })
+    // Something inside a link, like <Link href="/cart"><Button>Cart</Button></Link>, does what the link does.
+    let node: ts.Node | undefined = el
+    for (let hop = 0; node && hop < 4 && !handlers.length; hop++) {
+      const opening = ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ? node : ts.isJsxElement(node) ? node.openingElement : null
+      if (opening && /^(a|Link|NavLink)$|Link$/.test(opening.tagName.getText(file.sf))) {
+        const attr = attrValue(opening, 'to') ?? attrValue(opening, 'href')
+        const value = attr?.initializer && ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : undefined
+        const to = literal(attr) ?? (value && ts.isTemplateExpression(value) ? stringArg(file.sf, value) : null)
+        const outside = to && /^https?:\/\//.test(to)
+        const text = !to ? 'It takes you to another page.' : outside ? `It opens another website: ${to}` : `It takes you to another page: ${to}`
+        if (attr) handlers.push({ event: 'When you click it', steps: [{ kind: 'navigate', depth: 0, where: outside ? whereFor(to) : undefined, text }] })
+      }
+      node = ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ? (ts.isJsxOpeningElement(node) ? node.parent?.parent : node.parent) : node.parent
     }
   }
   if (!handlers.length) {
@@ -534,22 +726,43 @@ export function traceElement(root: string, loc: string): TraceResult | null {
     let up: ts.Node | undefined = el.parent
     while (up && !ts.isSourceFile(up)) {
       if (ts.isJsxElement(up) && /^(form|Form)$/.test(up.openingElement.tagName.getText(file.sf))) {
-        const submit = attrValue(up.openingElement, 'onSubmit')
+        const submit = attrValue(up.openingElement, 'onSubmit') ?? attrValue(up.openingElement, 'action')
         if (submit?.initializer && ts.isJsxExpression(submit.initializer) && submit.initializer.expression) {
           const steps = stepsFor(submit.initializer.expression, submit.pos)
-          if (steps.length) handlers.push({ event: 'When you click it, it sends the form', steps })
+          if (steps.length) handlers.push({ event: SENDS_FORM, steps })
         }
         break
       }
       up = up.parent
     }
   }
-  return { file: file.rel, line: parsed.line, handlers, files: [...ctx.files] }
+  const result: TraceResult = { file: file.rel, line: parsed.line, handlers, files: [...ctx.files] }
+  if (viaAction || handlers.some((h) => h.steps.some((s) => s.server)) && /\bstartTransition\(/.test(file.sf.text)) result.errorScreen = true
+  if (tag === 'form' && el.parent && ts.isJsxElement(el.parent)) result.guarded = hasBusyButton(ctx, file, scope, el.parent)
+  return result
+}
+
+/** <form><SubmitButton/></form>, where SubmitButton uses useFormStatus() to turn itself off while saving. */
+function hasBusyButton(ctx: Ctx, file: FileInfo, scope: Scope, form: ts.JsxElement): boolean {
+  let found = false
+  const visit = (node: ts.Node) => {
+    if (found) return
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const imp = scope.imports.get(node.tagName.getText(file.sf))
+      const target = imp ? resolveModule(ctx.root, file.abs, imp.spec) : null
+      const text = (target ? readSource(ctx.root, target)?.sf.text : '') ?? ''
+      if (/\buseFormStatus\b/.test(text) && /\bdisabled\s*=/.test(text)) { found = true; return }
+      if (node !== form.openingElement && /\bdisabled\s*=/.test(node.getText(file.sf))) { found = true; return }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(form)
+  return found
 }
 
 /** One short line per element for the page tour: the most telling thing it does. */
-export function tourLine(root: string, loc: string): string | null {
-  const t = traceElement(root, loc)
+export function tourLine(root: string, loc: string, formLoc?: string | null): string | null {
+  const t = traceElement(root, loc, formLoc)
   if (!t) return null
   if (!t.handlers.length) return 'Nothing runs when you use it.'
   const steps = t.handlers.flatMap((h) => h.steps)
@@ -557,6 +770,8 @@ export function tourLine(root: string, loc: string): string | null {
     ?? steps.find((s) => s.kind === 'state' || s.kind === 'popup')
     ?? steps.find((s) => s.kind === 'prop' || s.kind === 'call')
     ?? steps[0]
+  // "When you submit it, your server adds a new row to ..."
+  if (pick.server || /^Your (app|server) /.test(pick.text)) return `${t.handlers[0].event}${t.handlers[0].event === SENDS_FORM ? ' and' : ','} y${pick.text.slice(1)}`
   const text = pick.text.replace(/^(It|That) /, '')
   return `${t.handlers[0].event}, it ${text.charAt(0).toLowerCase()}${text.slice(1)}`.replace(/it your app runs/, 'your app runs')
 }

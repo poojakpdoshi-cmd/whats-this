@@ -6,7 +6,7 @@ import { init, type ExplainChoice } from './init.js'
 
 const HELP = `WhatsThis: click anything in your app and learn the code behind it.
 
-  npx whats-this init     Add WhatsThis to this React + Vite project
+  npx whats-this init     Add WhatsThis to this React project (Vite or Next.js)
       --yes               Use the defaults, ask nothing
       --mcp               Also connect Claude Code and Cursor
       --explain=off|local|key|auto

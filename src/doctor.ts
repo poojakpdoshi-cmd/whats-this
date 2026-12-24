@@ -4,8 +4,11 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { findViteConfig } from './init.js'
+import { findNextConfig, findViteConfig, isNextProject } from './init.js'
 import { resolveModel } from './explain.js'
+import { readEnvFiles } from './env.js'
+
+export { readEnvFiles }
 
 export interface Check {
   status: 'good' | 'warn' | 'bad'
@@ -14,20 +17,6 @@ export interface Check {
 
 function readJson(file: string): any {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
-}
-
-/** Reads KEY=value lines from .env files, the way Vite does for the dev server. */
-export function readEnvFiles(cwd: string): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const name of ['.env', '.env.local', '.env.development', '.env.development.local']) {
-    let text = ''
-    try { text = fs.readFileSync(path.join(cwd, name), 'utf8') } catch { continue }
-    for (const line of text.split(/\r?\n/)) {
-      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line)
-      if (m) env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2')
-    }
-  }
-  return env
 }
 
 const major = (v?: string) => Number(/(\d+)/.exec(v ?? '')?.[1] ?? NaN)
@@ -45,9 +34,10 @@ export async function doctor(cwd: string, env: NodeJS.ProcessEnv = process.env):
   const pkg = readJson(path.join(cwd, 'package.json'))
   if (!pkg) { bad("There's no package.json here. Run this from your project's main folder."); return checks }
 
-  const config = findViteConfig(cwd)
-  if (!config) bad("There's no vite.config file. WhatsThis works with React apps that use Vite for now.")
-  else if (fs.readFileSync(config, 'utf8').includes('whats-this/vite')) good(`WhatsThis is added to ${path.basename(config)}.`)
+  const usesNext = isNextProject(cwd, pkg)
+  const config = usesNext ? findNextConfig(cwd) : findViteConfig(cwd)
+  if (!config) bad(usesNext ? "WhatsThis isn't added yet: there's no next.config file. Run: npx whats-this init" : "There's no vite.config file or next.config file. WhatsThis works with React apps that use Vite or Next.js for now.")
+  else if (fs.readFileSync(config, 'utf8').includes(usesNext ? 'whats-this/next' : 'whats-this/vite')) good(`WhatsThis is added to ${path.basename(config)}.`)
   else bad(`WhatsThis isn't in ${path.basename(config)} yet. Run: npx whats-this init`)
 
   const installed = (name: string) => readJson(path.join(cwd, 'node_modules', name, 'package.json'))?.version as string | undefined
@@ -59,7 +49,14 @@ export async function doctor(cwd: string, env: NodeJS.ProcessEnv = process.env):
   else if (major(react) >= 18) good(`React ${react.replace(/^[^\d]*/, '')} is supported.`)
   else warn(`React ${react} is older than version 18. The card may miss which parts drew an element.`)
 
-  const vite = installed('vite') ?? pkg.devDependencies?.vite
+  const nextVersion = installed('next') ?? pkg.dependencies?.next
+  if (usesNext && nextVersion && Number.isFinite(major(nextVersion))) {
+    if (major(nextVersion) < 14) bad(`Next.js ${nextVersion} is too old. WhatsThis works with version 14 and newer.`)
+    else if (major(nextVersion) === 14 && /--turbo/.test(pkg.scripts?.dev ?? '')) bad(`Next.js 14 with --turbo doesn't work with WhatsThis. Take --turbo out of the "dev" line in package.json, or move to Next.js 15.`)
+    else good(`Next.js ${nextVersion.replace(/^[^\d]*/, '')} is supported.`)
+  }
+
+  const vite = usesNext ? undefined : installed('vite') ?? pkg.devDependencies?.vite
   if (vite && major(vite) < 5) warn(`Vite ${vite} is older than version 5. WhatsThis is tested on Vite 5 and 6.`)
 
   const merged = { ...readEnvFiles(cwd), ...env }

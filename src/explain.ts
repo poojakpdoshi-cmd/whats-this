@@ -7,6 +7,7 @@
  */
 import ts from 'typescript'
 import fs from 'node:fs'
+import path from 'node:path'
 import { safeProjectPath, type TraceResult } from './trace.js'
 import { redactSecrets, looksSecret } from './secrets.js'
 
@@ -109,11 +110,11 @@ export async function resolveModel(opts: ExplainOptions = {}, env: NodeJS.Proces
 // ---------- gathering code ----------
 
 /** The function that starts at each step's line, plus the clicked element's line, capped. */
-export function gatherCode(root: string, trace: TraceResult, maxChars = 12000): { files: string[]; code: string } {
+export function gatherCode(root: string, trace: TraceResult, maxChars = 12000, only?: 'browser' | 'server'): { files: string[]; code: string } {
   const wanted = new Map<string, Set<number>>()
   const add = (file: string, line: number) => { if (!wanted.has(file)) wanted.set(file, new Set()); wanted.get(file)!.add(line) }
-  add(trace.file, trace.line)
-  for (const h of trace.handlers) for (const s of h.steps) if (s.file && s.line) add(s.file, s.line)
+  if (only !== 'server') add(trace.file, trace.line)
+  for (const h of trace.handlers) for (const s of h.steps) if (s.file && s.line && (!only || !!s.server === (only === 'server'))) add(s.file, s.line)
 
   const parts: string[] = []
   const files: string[] = []
@@ -157,24 +158,41 @@ export function riskChecks(root: string, trace: TraceResult): string[] {
   const source = abs ? fs.readFileSync(abs, 'utf8') : ''
   const elementLine = source.split('\n')[trace.line - 1] ?? ''
   const steps = trace.handlers.flatMap((h) => h.steps)
-  const talksToServer = steps.some((s) => s.kind === 'network' || s.kind === 'database')
-  const { code } = gatherCode(root, trace, 50000)
-  const raw = trace.files.map((f) => { const p = safeProjectPath(root, f); try { return p ? fs.readFileSync(p, 'utf8') : '' } catch { return '' } }).join('\n')
+  // Code in the browser and code on your server break in different ways, so look at them apart.
+  const calls = steps.some((s) => !s.server && (s.kind === 'network' || s.kind === 'database'))
+  const talksToServer = calls || steps.some((s) => s.server)
+  const { code } = gatherCode(root, trace, 50000, 'browser')
+  const serverCode = gatherCode(root, trace, 50000, 'server').code
+  const read = (f: string) => { const p = safeProjectPath(root, f); try { return p ? fs.readFileSync(p, 'utf8') : '' } catch { return '' } }
+  const onServer = new Set(steps.filter((s) => s.server && s.file).map((s) => s.file!))
+  if (trace.file && !/^\s*(\/\/.*\s*)*['"]use server['"]/.test(source)) onServer.delete(trace.file)
 
-  if (talksToServer && trace.handlers.some((h) => /^When you (click|submit) it/.test(h.event)) && !/\bdisabled\s*=/.test(elementLine) && !/\bdisabled\s*=/.test(code)) {
+  if (talksToServer && trace.handlers.some((h) => /^When you (click|submit) it/.test(h.event)) && !(trace.guarded ?? (/\bdisabled\s*=/.test(elementLine) || /\bdisabled\s*=/.test(code)))) {
     risks.push("You can tap it again while it's still working, so it may run twice (for example, two orders). Turning the button off while it works fixes this.")
   }
-  if (talksToServer && !/\btry\s*\{|\.catch\(/.test(code)) {
+  const catches = /\btry\s*\{|\.catch\(/
+  if (trace.errorScreen && !calls) {
+    if (!catches.test(code + serverCode) && !hasErrorFile(root)) risks.push("If this fails on your server, the whole page is replaced by an error screen. Catching the error in that code, or adding an error.tsx file with a friendly message, fixes this.")
+  } else if (talksToServer && !catches.test(code)) {
     risks.push("If the server fails, nothing tells the person using your app. The app may just look stuck.")
   }
   if (/\bfetch\(/.test(code) && !/\.ok\b|\.status\b/.test(code)) {
     risks.push("It doesn't check whether the server said yes, so a failed save can look like it worked.")
   }
-  if (looksSecret(raw)) {
+  if (/\b(changes (a row|rows) in|deletes (a row|rows) from) the "/.test(steps.filter((s) => s.server).map((s) => s.text).join('\n')) && !/auth|session|user|cookie|header|token|role|admin/i.test(serverCode)) {
+    risks.push("WhatsThis found no login check in the code on your server. Anyone who finds this address could change or delete your data. Checking who is asking, inside that code, fixes this.")
+  }
+  if ([...onServer].some((f) => looksSecret(read(f)))) {
+    risks.push('A secret key or password seems to be written in the code on your server. If you share this code, for example on GitHub, others can read it. Moving it to a .env.local file fixes this.')
+  }
+  if (looksSecret(trace.files.filter((f) => !onServer.has(f)).map(read).join('\n'))) {
     risks.push('A secret key or password seems to be written in this code. Anyone can see front-end code, so it should live on a server instead.')
   }
   return risks
 }
+
+/** Next.js shows app/error.tsx instead of its own error screen. */
+const hasErrorFile = (root: string) => ['app', 'src/app'].some((d) => ['tsx', 'jsx', 'js'].some((e) => fs.existsSync(path.join(root, d, `error.${e}`))))
 
 function listWords(items: string[]): string {
   return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`

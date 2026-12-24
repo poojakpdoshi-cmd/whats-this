@@ -12,7 +12,12 @@
     "./mcp": {
       "types": "./dist/mcp.d.ts",
       "import": "./dist/mcp.js"
-    }
+    },
+    "./next": {
+      "types": "./dist/next.d.cts",
+      "default": "./dist/next.cjs"
+    },
+    "./next-loader": "./dist/next-loader.cjs"
   },
   "files": [
     "dist",
@@ -20,7 +25,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.cjs.json",
     "test": "vitest run",
     "dev:example": "vite example",
     "pretest": "npm install --prefix test/react18 --no-audit --no-fund --silent",
@@ -29,6 +34,7 @@
   },
   "keywords": [
     "vite-plugin",
+    "nextjs",
     "react",
     "devtools",
     "learn",
@@ -36,6 +42,7 @@
     "vibe-coding"
   ],
   "peerDependencies": {
+    "next": ">=14",
     "vite": ">=5"
   },
   "dependencies": {
@@ -69,5 +76,13 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "peerDependenciesMeta": {
+    "next": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    }
   }
 }

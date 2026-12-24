@@ -11,6 +11,10 @@ export interface TagOptions {
   attribute?: string
   /** Also tag components like <Button> (default true). Most pass the attribute down to the page. */
   components?: boolean
+  /** Also read plain .js files, where Next.js projects without TypeScript keep their JSX. Default false. */
+  js?: boolean
+  /** Adds this script to the end of <body>, for apps with no index.html (Next.js). */
+  bodyScript?: string
 }
 
 // React's own building blocks warn or do nothing with extra props, so they are left alone.
@@ -52,7 +56,7 @@ export function isJsxFile(id: string): boolean {
  */
 export function tagJsx(code: string, id: string, options: TagOptions): TagResult | null {
   const file = id.split('?')[0]
-  if (!isJsxFile(file) || file.includes('/node_modules/')) return null
+  if (!(isJsxFile(file) || (options.js && file.endsWith('.js'))) || /[\\/]node_modules[\\/]/.test(file)) return null
   if (!code.includes('<')) return null
 
   const attribute = options.attribute ?? DEFAULT_ATTRIBUTE
@@ -89,6 +93,9 @@ export function tagJsx(code: string, id: string, options: TagOptions): TagResult
         s.appendLeft(name.end, ` ${attribute}="${rel}:${line}:${column + 1}"`)
         count++
       }
+    }
+    if (options.bodyScript && node.type === 'JSXElement' && node.openingElement.name.name === 'body' && node.closingElement) {
+      s.appendLeft(node.closingElement.start, `<script type="module" async src=${JSON.stringify(options.bodyScript)}></script>`)
     }
     for (const key in node) {
       if (key === 'loc' || key === 'start' || key === 'end' || key === 'leadingComments' || key === 'trailingComments') continue

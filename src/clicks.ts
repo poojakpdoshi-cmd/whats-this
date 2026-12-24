@@ -9,6 +9,8 @@ import type { ElementFacts } from './explain.js'
 
 export interface StoredClick {
   loc: string
+  /** The form around it, for a submit button that lives in a file of its own. */
+  form?: string
   facts: ElementFacts
   /** "What really happened" lines, if the person pressed "Do it for real". */
   live: string[]
