@@ -9,6 +9,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { readClicks, type StoredClick } from './clicks.js'
 import { traceElement } from './trace.js'
+import { fixContext } from './context.js'
+import { readNote, type CheckNote, type ProblemNote } from './notes.js'
 import { gatherCode, riskChecks, type ElementFacts } from './explain.js'
 
 const GUIDE = 'Explain it to the person in plain, friendly words for a beginner who built the app with AI help: what it is for, what happens step by step, where the data goes, and what could break with a simple fix. Base the answer on the facts and code below.'
@@ -66,6 +68,29 @@ export function createMcpServer(root: string): McpServer {
     description: `Facts and code behind any element, given its location like "src/App.tsx:20:5". ${GUIDE}`,
     inputSchema: { loc: z.string().describe('File, line and column, like src/App.tsx:20:5') },
   }, async ({ loc }) => text(describeForAgent(root, loc)))
+
+  server.registerTool('whatsthis_problem', {
+    title: 'What is wrong?',
+    description: 'The problem the person last reported or copied with WhatsThis, with only the code lines, results and edit behind it. Use this first when they say "fix this", "it broke" or "something is wrong". It is much smaller than reading the files, so read more only if you need it.',
+    inputSchema: {},
+  }, async () => {
+    const p = readNote<ProblemNote>(root, 'problem')
+    if (!p) return text('No problem has been reported yet. Ask the person to hold Alt (Option on Mac), click the part that is wrong, and press "Something\'s wrong with this".')
+    return text(fixContext(root, p.loc ? traceElement(root, p.loc, p.form) : null, p.facts, p).text)
+  })
+
+  server.registerTool('whatsthis_break_check', {
+    title: 'What did the last edit break?',
+    description: 'The last Break check: what each part of the page did before an edit and what it does now, with the edit itself. Use it after you changed code and the person ran a check, or when they ask what broke.',
+    inputSchema: {},
+  }, async () => {
+    const c = readNote<CheckNote>(root, 'check')
+    if (!c) return text('No check has been run yet. Ask the person to press the WhatsThis button in the corner of their app, "Remember how it works now" before an edit and "See what broke" after it.')
+    const found = c.findings.filter((f) => f.level !== 'new')
+    if (!found.length) return text(`Everything on ${c.path} still works as before (checked at ${c.at}).`)
+    const words: Record<string, string> = { broke: 'STOPPED WORKING', changed: 'CHANGED' }
+    return text([`Checked ${c.path} at ${c.at}.`, ...found.map((f) => `${words[f.level] ?? f.level}: ${f.what}${f.loc ? ` [${f.loc}]` : ''}\n${f.lines.map((l) => `  - ${l}`).join('\n')}`), ...(c.edit ? ['The edit:', c.edit] : [])].join('\n'))
+  })
 
   return server
 }

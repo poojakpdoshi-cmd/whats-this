@@ -15,7 +15,7 @@ import { createHandlers, type EndpointName } from './server.js'
 import { readEnvFiles } from './env.js'
 import { NEXT_BASE } from './next-tag.js'
 
-interface Options { hint?: boolean; components?: boolean; explain?: ExplainOptions; root?: string }
+interface Options { hint?: boolean; components?: boolean; explain?: ExplainOptions; root?: string; undo?: boolean; checkAllow?: string[] }
 
 export function nextVersion(root: string): [number, number] {
   try {
@@ -36,7 +36,7 @@ export function hostAllowed(host: string | undefined, extra: string[] = []): boo
   return extra.some((e) => (/^\*\*?\./.test(e) ? name.endsWith(e.replace(/^\*+/, '')) : name === e))
 }
 
-const CLIENT_FILES = new Set(['overlay.js', 'recorder.js', 'loc.js'])
+const CLIENT_FILES = new Set(['overlay.js', 'recorder.js', 'loc.js', 'check.js', 'compare.js', 'panel.js'])
 
 const clientScript = (settings: unknown) => `import { mountOverlay } from './overlay.js'
 // Wait until React has taken over the page, so it never finds something it didn't draw.
@@ -49,7 +49,8 @@ const mount = () => {
   new MutationObserver(() => { if (!host.isConnected) document.documentElement.appendChild(host) }).observe(document, { childList: true, subtree: false })
   new MutationObserver(() => { if (!host.isConnected) document.documentElement.appendChild(host) }).observe(document.documentElement, { childList: true })
 }
-mount()
+// Break check opens hidden copies of the page. WhatsThis stays out of those.
+if (!window.__whatsthisCopy) mount()
 `
 
 // Next.js reads the config more than once in the same process. One server is enough.
@@ -58,11 +59,11 @@ const servers: Map<string, Promise<number>> = ((globalThis as any)[Symbol.for('w
 export function startServer(root: string, options: Options, allowedHosts: string[] = []): Promise<number> {
   const running = servers.get(root)
   if (running) return running
-  const handlers = createHandlers({ root: () => root, env: () => ({ ...readEnvFiles(root), ...process.env }), explain: options.explain })
+  const handlers = createHandlers({ root: () => root, env: () => ({ ...readEnvFiles(root), ...process.env }), explain: options.explain, undo: options.undo })
   const url = (name: string) => `${NEXT_BASE}/${name}`
   const settings = {
     root, hint: options.hint !== false, ignorePrefix: ['/_next/', '/__nextjs'],
-    traceUrl: url('trace'), configUrl: url('config'), explainUrl: url('explain'), clickUrl: url('click'), tourUrl: url('tour'),
+    traceUrl: url('trace'), configUrl: url('config'), explainUrl: url('explain'), clickUrl: url('click'), tourUrl: url('tour'), toolsUrl: NEXT_BASE, checkAllow: options.checkAllow,
   }
   const server = http.createServer((req, res) => {
     const stop = (status: number) => { req.resume(); res.statusCode = status; res.end() }

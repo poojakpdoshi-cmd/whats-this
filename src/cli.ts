@@ -11,6 +11,8 @@ const HELP = `WhatsThis: click anything in your app and learn the code behind it
       --mcp               Also connect Claude Code and Cursor
       --explain=off|local|key|auto
   npx whats-this doctor   Check the setup and say what to fix
+  npx whats-this tokens src/App.tsx:20:5
+                          How many tokens a fix prompt for that part takes, and what the whole files take
   npx whats-this mcp      Start the MCP server (your coding agent runs this)
 `
 
@@ -43,6 +45,16 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const checks = await doctor(process.cwd())
     console.log(formatChecks(checks))
     return checks.some((c) => c.status === 'bad') ? 1 : 0
+  }
+  if (command === 'tokens') {
+    const { traceElement } = await import('./trace.js')
+    const { fixContext } = await import('./context.js')
+    const trace = traceElement(process.cwd(), rest[0] ?? '')
+    if (!trace) { console.log('Give a place in your code, like src/App.tsx:20:5 (file, line, column).'); return 1 }
+    const c = fixContext(process.cwd(), trace, { kind: 'a part of the page', label: '', components: [] }, { problem: '' })
+    console.log(`Small fix prompt: about ${c.tokens} tokens\nThe whole files:  about ${c.wholeTokens} tokens (${c.files.join(', ')})\nBoth counted the same way: characters divided by 4.`)
+    if (rest.includes('--show')) console.log(`\n${c.text}`)
+    return 0
   }
   if (command !== 'init') {
     console.log(HELP)

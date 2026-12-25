@@ -6,6 +6,7 @@
  */
 import { parseLoc, shortFile, type SourceLocation } from './loc.js'
 import { record, summarize } from './recorder.js'
+import { mountPanel, PANEL_CSS, type Panel } from './panel.js'
 
 export interface OverlayOptions {
   /** Absolute project root, used for "Open in editor" links. */
@@ -27,6 +28,10 @@ export interface OverlayOptions {
   clickUrl?: string
   /** Dev-server endpoint for the page tour. */
   tourUrl?: string
+  /** Dev-server folder for Break check, Token saver and Undo. Without it those are off. */
+  toolsUrl?: string
+  /** Break check: paths that only read although they use POST. */
+  checkAllow?: string[]
 }
 
 export interface ExplanationLike {
@@ -249,7 +254,7 @@ const CSS = `
   .copy { background: #21262d; color: #e6edf3; border-color: #30363d; }
 }
 @media (prefers-reduced-motion: no-preference) { .card { transition: opacity .15s; } }
-`
+` + PANEL_CSS
 
 export interface Overlay {
   host: HTMLElement
@@ -301,6 +306,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   }
 
   let openCount = 0
+  let panel: Panel | null = null
   let lastFocus: HTMLElement | null = null
   let hint: HTMLElement | null = null
   const rememberClick = (info: ClickInfo, live: string[] = []) => {
@@ -363,6 +369,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       const steps = section('steps')
       const plain = section('plain')
       const live = canRunForReal(info) ? section('live') : null
+      const wrong = panel ? section('wrong') : null
       const details = section('details')
       const footer = section('footer')
 
@@ -378,6 +385,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       if (options.explainUrl && options.configUrl) {
         explainInto(plain, info, () => opened === openCount, { summary, footer })
       }
+      let lastRun: string[] = []
+      if (wrong) panel!.wrongInto(wrong, info, () => lastRun)
       if (live) {
         const run = document.createElement('button'); run.className = 'run'; run.type = 'button'
         run.textContent = 'Do it for real and watch'
@@ -395,7 +404,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
             const h3 = document.createElement('h3'); h3.textContent = 'What really happened:'; results.appendChild(h3)
             const out = summarize(rec)
             for (const line of out) { const p = document.createElement('p'); p.textContent = line; results.appendChild(p) }
-            rememberClick(info, out)
+            rememberClick(info, out); lastRun = out
             run.disabled = false; run.textContent = 'Do it again'
           })
         })
@@ -464,7 +473,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       for (const type of PRESS) window.removeEventListener(type, swallow as EventListener, true)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keyup', onKeyUp, true)
-      hideTour()
+      hideTour(); panel?.destroy()
       host.remove()
     },
   }
@@ -495,7 +504,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   }
   const PRESS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'auxclick'] as const
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') overlay.close()
+    if (e.key === 'Escape') { overlay.close(); panel?.close() }
+    if (e.altKey && e.shiftKey && e.code === 'KeyB') { e.preventDefault(); panel?.toggle() }
     if (e.altKey && e.shiftKey && e.code === 'KeyW') { e.preventDefault(); overlay.tour() }
   }
   const onKeyUp = (e: KeyboardEvent) => { if (e.key === 'Alt') hide() }
@@ -508,6 +518,18 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('keyup', onKeyUp, true)
 
+  if (options.toolsUrl) {
+    panel = mountPanel(shadow, {
+      url: options.toolsUrl, allow: options.checkAllow,
+      ignorePrefix: [options.ignorePrefix ?? options.toolsUrl].flat(),
+      parts: (doc) => interactiveParts(doc, attribute),
+      openTour: () => void overlay.tour(), copy: copyText,
+      // Take the page's own copy of a part, wherever the check found it.
+      show: (loc) => { const el = document.querySelector(`[${attribute}="${CSS_escape(loc)}"]`); const info = el && inspect(el, attribute); if (info) { info.element.scrollIntoView?.({ block: 'center' }); highlight(info) } else hide() },
+      unshow: hide,
+    })
+  }
+
   if (options.hint !== false && !safeGet('whats-this:hinted')) {
     hint = document.createElement('div'); hint.className = 'hint'
     hint.textContent = 'WhatsThis is on: hold Alt (Option on Mac) and click anything to learn what it is. Alt + Shift + W lists everything on the page.'
@@ -518,6 +540,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
   return overlay
 }
 
+const CSS_escape = (s: string) => s.replace(/["\\]/g, '\\$&')
 const locKey = (l: SourceLocation) => `${l.file}:${l.line}:${l.column}`
 
 /** Everything on the page that reacts to clicks or typing, once each, in page order (at most 40). */

@@ -18,6 +18,10 @@ declare namespace withWhatsThis {
     explain?: ExplainOptions
     /** Your project's main folder. Default: the folder you start Next.js in. */
     root?: string
+    /** Keep old versions of your code on this computer, for Undo. Default: true */
+    undo?: boolean
+    /** Break check: paths that only read although they use POST, like ['/api/search']. */
+    checkAllow?: string[]
   }
 }
 

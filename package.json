@@ -30,7 +30,10 @@
     "dev:example": "vite example",
     "pretest": "npm install --prefix test/react18 --no-audit --no-fund --silent",
     "prepublishOnly": "npm run build && npm test",
-    "test:e2e": "vitest run --config vitest.e2e.config.ts"
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "demo": "vite demo",
+    "demo:edit": "node demo/ai-edit.mjs",
+    "demo:reset": "node demo/ai-edit.mjs reset"
   },
   "keywords": [
     "vite-plugin",

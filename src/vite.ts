@@ -16,6 +16,10 @@ export interface WhatsThisOptions {
   components?: boolean
   /** How explanations are made: your key, a local model, or none. Default: auto. */
   explain?: ExplainOptions
+  /** Keep old versions of your code on this computer, for Undo. Default: true */
+  undo?: boolean
+  /** Break check: paths that only read although they use POST, like ['/api/search']. */
+  checkAllow?: string[]
 }
 
 const OVERLAY_ID = '/@whats-this/overlay'
@@ -55,7 +59,7 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
     },
     configureServer(server) {
       // Local-only endpoints the overlay calls to learn what runs behind a click.
-      const handlers = createHandlers({ root: () => root, env: () => env, explain: options.explain })
+      const handlers = createHandlers({ root: () => root, env: () => env, explain: options.explain, undo: options.undo })
       for (const [name, handler] of Object.entries(handlers)) server.middlewares.use(`${BASE_PATH}/${name}`, handler)
     },
     resolveId(id) {
@@ -63,8 +67,8 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
     },
     load(id) {
       if (id !== RESOLVED_OVERLAY_ID) return
-      const settings = JSON.stringify({ root, attribute, hint: options.hint !== false, traceUrl: TRACE_PATH, configUrl: CONFIG_PATH, explainUrl: EXPLAIN_PATH, clickUrl: CLICK_PATH, tourUrl: TOUR_PATH })
-      return `import { mountOverlay } from ${JSON.stringify('/@fs/' + overlayModulePath().replace(/^\//, ''))}\nmountOverlay(${settings})\n`
+      const settings = JSON.stringify({ root, attribute, hint: options.hint !== false, traceUrl: TRACE_PATH, configUrl: CONFIG_PATH, explainUrl: EXPLAIN_PATH, clickUrl: CLICK_PATH, tourUrl: TOUR_PATH, toolsUrl: BASE_PATH, checkAllow: options.checkAllow })
+      return `import { mountOverlay } from ${JSON.stringify('/@fs/' + overlayModulePath().replace(/^\//, ''))}\nif (!window.__whatsthisCopy) mountOverlay(${settings})\n`
     },
     transformIndexHtml() {
       if (options.overlay === false) return
