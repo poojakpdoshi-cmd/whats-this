@@ -77,6 +77,47 @@ Press **Do it for real and watch** in the card and WhatsThis really clicks it, t
 
 It catches server calls (`fetch` and `XMLHttpRequest`, so axios too), which parts of the screen changed, page address changes and errors, with plain words for server answers like 401 ("said you need to log in") or 500 ("had an error on its side"). It never reads what was sent or received, and it hides the values in addresses (`/api/orders?id=…`). This is a real click, so it may save data or call your server, and the card says so.
 
+## Did the AI break something?
+
+You asked your AI for one thing. What else changed? Press the **WhatsThis** button in the corner of your app (or Alt + Shift + B).
+
+![Break check after an edit that broke the order total](docs/break-check.png)
+
+1. **Before** you ask your AI for a change, press **Remember how it works now**. WhatsThis tries every button, link, form and box on the page and notes what each one does.
+2. **After** the change, the button turns yellow. Press **See what broke**. It tries everything again and says, in plain words, what stopped working and what changed, with the file and line.
+3. For each problem, **Copy a small fix prompt** for your AI, or press **Undo the last edit**. After an undo it checks again, so you can see that it worked.
+
+**It presses "Pay" and "Delete" without paying or deleting.** The pressing happens in a hidden copy of your page:
+
+- Anything that would save, order, delete or log out is not sent. WhatsThis answers it itself with "yes, done". This covers `fetch`, `XMLHttpRequest`, beacons, live messages (WebSocket), Next.js server actions and ordinary forms.
+- What your app keeps in the browser is a throwaway copy, and it can't leave the page, open tabs, show message boxes or use your clipboard.
+- Calls that only read (GET) are really made, except to addresses that sound like an action, such as `/api/delete` or `/logout`. If a GET in your app changes something and its address doesn't say so, that would really happen.
+- The page is opened once or twice per part, like opening it in new tabs, so a visit counter will go up.
+
+What it can't see: mistakes in your server's own saving code (nothing real is sent there), things that only appear after a press, such as buttons inside a pop-up, and work done in web workers. It tries up to 30 parts of a page. If your app reads data with POST, list those paths so they're really sent: `whatsThis({ checkAllow: ['/api/search'] })`.
+
+### Undo, without git
+
+WhatsThis keeps the last versions of your source files in `node_modules/.cache/whats-this/`, on your computer only. **Undo the last edit** puts back every file that edit touched and nothing else, and **Put the edit back** reverses that. Changes less than 20 seconds apart count as one edit. It never runs git or changes your git history, never touches `.env` files, `package.json` or lock files, and if a file changed after you looked, it stops and changes nothing. When you switch branch or pull, it starts afresh. Turn it off with `whatsThis({ undo: false })`.
+
+### A smaller message for your AI
+
+![The "What's wrong?" box on a card](docs/token-saver.png)
+
+Alt + click the part that's wrong and press **Something's wrong with this**. WhatsThis presses it in the hidden copy and copies a message with your words, what happened, and only the lines of code behind that part.
+
+It also says how big the message is, next to how big the files behind that part are if your AI reads them whole. Both are counted the same way: characters divided by 4. Against a real tokenizer (o200k) that estimate was between 14% under and 4% over on our test apps. How much you save depends on your files:
+
+| Test app in this repo | Parts | Small messages | Whole files | Saved |
+| --- | --- | --- | --- | --- |
+| Chai stall demo | 5 | 1,857 | 2,988 | 38% |
+| shadcn/ui page | 7 | 2,206 | 3,966 | 44% |
+| Lovable-style page | 4 | 1,147 | 1,558 | 26% |
+| Shop | 8 | 3,165 | 3,706 | 15% |
+| Next.js shop | 6 | 2,324 | 2,103 | none, the files are tiny |
+
+These are small apps. The longer your files, the more it saves. Check any part yourself with `npx whats-this tokens src/App.tsx:20:5`.
+
 ## Plain-words explanations
 
 At the top of the card WhatsThis says what the thing is for, where the data goes and what could break. You choose how:
@@ -109,7 +150,7 @@ If you already use Claude Code or Cursor, they can explain what you click, at no
 { "mcpServers": { "whats-this": { "command": "npx", "args": ["whats-this", "mcp"] } } }
 ```
 
-Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets three tools: `whatsthis_last_click`, `whatsthis_recent_clicks` and `whatsthis_explain`. WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only, no code).
+Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets five tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above) and `whatsthis_break_check` (what the last check found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
 
 ## Works with how AI builders write apps
 
@@ -169,6 +210,8 @@ npm run dev:example
 ```
 
 Open the page, hold Alt and click **Pay now**. Press **Do it for real and watch**: the demo's pretend server answers "saved (201)". Tap Pay twice quickly and the order count goes up by two: that's the bug the card warned about.
+
+To see **Break check**, run `npm run demo`, then follow the [one-minute demo](docs/DEMO.md).
 
 ## Develop
 
