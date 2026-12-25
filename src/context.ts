@@ -3,8 +3,9 @@
  * you tapped, what happened when it was used, and what the last edit changed there.
  */
 import fs from 'node:fs'
+import path from 'node:path'
 import ts from 'typescript'
-import { safeProjectPath, type TraceResult } from './trace.js'
+import { resolveModule, safeProjectPath, type TraceResult } from './trace.js'
 import type { ElementFacts } from './explain.js'
 import { redactSecrets } from './secrets.js'
 
@@ -24,7 +25,10 @@ export function sliceCode(root: string, trace: TraceResult, maxChars = 8000): { 
 
   const files: string[] = []
   const parts: string[] = []
+  /** Helpers that the kept code borrows from other files: which names to bring from where. */
+  const borrowed = new Map<string, Set<string>>()
   let used = 0
+  // Files added to the map while looping are visited too.
   for (const [file, lines] of wanted) {
     const abs = safeProjectPath(root, file)
     let text: string
@@ -49,6 +53,7 @@ export function sliceCode(root: string, trace: TraceResult, maxChars = 8000): { 
       if (el) take(el, MAX_JSX_LINES)
       else for (let l = Math.max(1, trace.line - 5); l <= Math.min(src.length, trace.line + 5); l++) keep.add(l)
     }
+    for (const name of borrowed.get(file) ?? []) names.add(name)
     for (const line of lines) {
       let best = null as ts.Node | null
       const find = (n: ts.Node) => {
@@ -76,14 +81,30 @@ export function sliceCode(root: string, trace: TraceResult, maxChars = 8000): { 
       grew = false
       for (const d of decls) {
         if (keep.has(from(d.node)) || !d.names.some((x) => names.has(x))) continue
+        // A name inside some other function is that function's own business.
+        let owner = d.node.parent
+        while (owner && !ts.isFunctionLike(owner)) owner = owner.parent
+        if (owner && !around(owner)) continue
         // The component the part sits in: its first line is enough.
         if (around(d.node)) { keep.add(from(d.node)); continue }
+        // An import names everything it brings. Only what was asked for counts.
+        if (ts.isImportDeclaration(d.node)) { for (let l = from(d.node); l <= to(d.node); l++) keep.add(l); continue }
         take(d.node, 20); grew = true
       }
     }
     // Say which component or function each piece is in.
     const frame = (n: ts.Node) => { if (ts.isFunctionLike(n) && around(n)) keep.add(from(n)); ts.forEachChild(n, frame) }
     frame(sf)
+
+    for (const d of decls) {
+      if (!ts.isImportDeclaration(d.node) || !keep.has(from(d.node)) || d.node.importClause?.isTypeOnly) continue
+      const target = resolveModule(root, abs!, (d.node.moduleSpecifier as ts.StringLiteral).text)
+      if (!target) continue
+      const other = path.relative(root, target).split(path.sep).join('/')
+      if (wanted.size > 8 && !wanted.has(other)) continue
+      if (!wanted.has(other)) wanted.set(other, new Set())
+      borrowed.set(other, new Set([...(borrowed.get(other) ?? []), ...d.names.filter((x) => names.has(x))]))
+    }
 
     const out: string[] = [`// ${file}`]
     let previous = 0
@@ -94,6 +115,7 @@ export function sliceCode(root: string, trace: TraceResult, maxChars = 8000): { 
       out.push(src[l - 1].trimEnd())
       previous = l
     }
+    if (out.length === 1) continue
     const chunk = out.join('\n')
     if (used + chunk.length > maxChars && parts.length) { parts.push(`// ${file} is part of this too, left out to stay short`); continue }
     parts.push(chunk.length > maxChars ? chunk.slice(0, maxChars) + '\n// cut here to stay short' : chunk)

@@ -137,7 +137,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
      }, 3000)
   }
 
-  const options = (onProgress?: CheckOptions['onProgress']): CheckOptions => ({ parts: deps.parts, ignorePrefix: deps.ignorePrefix, allow: deps.allow, onProgress, signal: (stopNow = new AbortController()).signal })
+  const options = (onProgress?: CheckOptions['onProgress']): CheckOptions => ({ parts: deps.parts, blankUrl: `${deps.url}/blank`, ignorePrefix: deps.ignorePrefix, allow: deps.allow, onProgress, signal: (stopNow = new AbortController()).signal })
 
   const working = (title: string) => {
     busy = true
@@ -163,7 +163,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
   const NOTE = 'whats-this:carry-on'
   const later = (text: string | null) => { try { text === null ? sessionStorage.removeItem(NOTE) : sessionStorage.setItem(NOTE, JSON.stringify({ text, at: Date.now() })) } catch { /* private mode */ } }
 
-  const check = async (after = '') => {
+  const check = async (after = '', lastTry = false): Promise<void> => {
     const progress = working(after || 'Trying every button again')
     try {
       const { snapshot: before } = await get('baseline') as { snapshot: PageSnapshot | null }
@@ -178,6 +178,11 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
         const redone = now.parts.map((p) => second.parts.find((s) => s.loc === p.loc && s.nth === p.nth) ?? p)
         findings = steady(findings, comparePages(before, { ...now, parts: redone, text: second.text, errors: second.errors }))
       }
+      if (after && !lastTry && findings.length && !stopNow?.signal.aborted) {
+        // The dev server may not have noticed the files yet. Look once more before saying so.
+        await new Promise((f) => setTimeout(f, 1500))
+        return check(after, true)
+      }
       later(null)
       if (stopNow?.signal.aborted) return failed('Stopped before it was done.')
       busy = false; checkedRev = rev
@@ -188,13 +193,14 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
 
   const move = async (data: object, done: string) => {
     let r: { ok: boolean; reason?: string }
+    // Some edits make the dev server reload the page, maybe before it has even answered.
+    // So leave a note first, to carry on afterwards.
+    later(done)
     try { r = await send('undo', data) } catch { return failed("That didn't work. Is your app still running?") }
     await refresh()
-    if (!r.ok) return home(r.reason)
-    if (!status?.remembered) return home(done)
-    // Give the dev server a moment to pick the files up, then prove it. Some edits make it reload
-    // the page, so leave a note to carry on afterwards.
-    later(done)
+    if (!r.ok) return failed(r.reason!)
+    if (!status?.remembered) return failed(done)
+    // Give the dev server a moment to pick the files up, then prove it.
     const progress = working(done); progress(0, 0)
     await new Promise((f) => setTimeout(f, 700))
     await check(done)

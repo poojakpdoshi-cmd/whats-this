@@ -23,6 +23,8 @@ export interface PartLike {
 export interface CheckOptions {
   /** Lists the parts of a page that react to clicks or typing. */
   parts: (doc: Document) => PartLike[]
+  /** An empty page on this same address, for the hidden copy to start from. */
+  blankUrl: string
   /** Calls to these paths belong to the tools and are left alone. */
   ignorePrefix?: string[]
   /** Paths that only read, even though they use POST (a search, for example). They are really sent. */
@@ -80,7 +82,7 @@ export function sentFields(body: unknown): Record<string, string> | undefined {
 }
 
 /** A copy of what the browser stores for your app. Writes land here and disappear with it. */
-function throwawayStorage(real: Storage, onWrite: (key: string) => void): Storage {
+function throwawayStorage(real: Storage, onWrite: (key: string) => unknown): Storage {
   const data = new Map<string, string>()
   for (let i = 0; i < real.length; i++) { const k = real.key(i)!; data.set(k, real.getItem(k)!) }
   const api: Record<string, any> = {
@@ -141,7 +143,7 @@ function guard(win: any, log: Log, options: CheckOptions): void {
       await new Promise((r) => setTimeout(r, 60))
       const headers = new win.Headers(init?.headers ?? request?.headers)
       // A Next.js server action expects its own kind of answer. This one says "done, nothing to report".
-      if (headers.has('next-action')) return new win.Response('0:{"a":"$@1","f":"","b":"development"}\n1:null\n', { status: 200, headers: { 'content-type': 'text/x-component' } })
+      if (headers.has('next-action')) return new win.Response(parseInt(win.next?.version ?? '16') < 15 ? '0:["$@1",["development",null]]\n1:null\n' : '0:{"a":"$@1","f":"","b":"development"}\n1:null\n', { status: 200, headers: { 'content-type': 'text/x-component' } })
       return new win.Response(answer(body), { status: 200, headers: { 'content-type': 'application/json' } })
     } finally { log.pending-- }
   })
@@ -177,7 +179,7 @@ function guard(win: any, log: Log, options: CheckOptions): void {
 
   // --- things kept in the browser ---
   for (const name of ['localStorage', 'sessionStorage'] as const) {
-    try { define(win, name, throwawayStorage(window[name], (key) => note(`it saves "${key}" in the browser`))) } catch { /* storage is off */ }
+    try { define(win, name, throwawayStorage(window[name], (key) => /^(ally-supports-cache|__next.*|vite.*)$/.test(key) || note(`it saves "${key}" in the browser`))) } catch { /* storage is off */ }
   }
   try { Object.defineProperty(win.document, 'cookie', { configurable: true, get: () => document.cookie, set: (v: string) => note(`it saves the cookie "${String(v).split('=')[0].trim()}"`) }) } catch { /* leave it */ }
   if (win.cookieStore) for (const m of ['set', 'delete']) define(win.cookieStore, m, async () => note('it changes a cookie'))
@@ -249,7 +251,9 @@ function linesOf(doc: Document): string[] {
 
 interface Copy { win: any; doc: Document; log: Log; settle(minMs: number): Promise<void>; remove(): void }
 
-async function openCopy(html: string, options: CheckOptions): Promise<Copy> {
+async function openCopy(options: CheckOptions): Promise<Copy> {
+  // Asked for anew each time: Next.js ties each page it hands out to one visit.
+  const html = await pageHtml()
   const frame = document.createElement('iframe')
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms')
   frame.setAttribute('aria-hidden', 'true')
@@ -257,7 +261,12 @@ async function openCopy(html: string, options: CheckOptions): Promise<Copy> {
   frame.tabIndex = -1
   // Drawn at full size, or text and layout would differ, but never seen and never in the way.
   frame.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0;opacity:0;pointer-events:none;z-index:-2147483647'
+  // Start from a real empty page: browsers don't let anyone stop "leaving" the one a frame is born with.
+  frame.src = options.blankUrl
+  const loaded = new Promise((r) => frame.addEventListener('load', r, { once: true }))
   document.documentElement.appendChild(frame)
+  const inTime = await Promise.race([loaded.then(() => true), wait(options.maxWaitMs ?? 8000).then(() => false)])
+  if (!inTime) { frame.remove(); throw new Error('The hidden copy did not open') }
   const win = frame.contentWindow as any
   const doc = win.document as Document
   const log: Log = { pressed: false, calls: [], goes: [], other: [], errors: [], pending: 0, left: false }
@@ -389,9 +398,8 @@ const pageHtml = async () => {
 
 /** Opens hidden copies of this page and presses everything on it, or only the parts asked for. */
 export async function checkPage(options: CheckOptions, only?: (p: { loc: string }) => boolean): Promise<PageSnapshot> {
-  const html = await pageHtml()
   const focused = document.activeElement as HTMLElement | null
-  const first = await openCopy(html, options)
+  const first = await openCopy(options)
   try {
     const all = describe(await ready(first, options))
     const text = first.log.left ? [] : linesOf(first.doc)
@@ -407,7 +415,7 @@ export async function checkPage(options: CheckOptions, only?: (p: { loc: string 
       while (next < wanted.length && !options.signal?.aborted) {
         const n = next++
         const { p, i } = wanted[n]
-        const copy = await openCopy(html, options)
+        const copy = await openCopy(options)
         try {
           const now = describe(await ready(copy, options))
           const same = now.find((x) => looks(x) === looks(p) && x.nth === p.nth) ?? now[i]

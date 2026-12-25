@@ -91,7 +91,7 @@ export function safeProjectPath(root: string, rel: string): string | null {
 
 const isAlias = (spec: string) => spec.startsWith('@/') || spec.startsWith('~/')
 
-function resolveModule(root: string, fromAbs: string, spec: string): string | null {
+export function resolveModule(root: string, fromAbs: string, spec: string): string | null {
   let bases: string[]
   if (spec.startsWith('.')) bases = [path.resolve(path.dirname(fromAbs), spec)]
   // Vite apps point @/ at src/. Next.js apps point it at src/ or at the main folder.

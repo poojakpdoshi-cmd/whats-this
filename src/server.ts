@@ -20,7 +20,7 @@ export interface HandlerContext {
   undo?: boolean
 }
 
-export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo'
+export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank'
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void
 
 const MAX_BODY = 20_000
@@ -79,6 +79,12 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
   }
 
   return {
+    // An empty page. Break check writes the hidden copy of your page into it.
+    blank(req, res) {
+      req.resume()
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<!doctype html><title>WhatsThis</title>')
+    },
     // What the WhatsThis button shows: is there a remembered page, and was the code edited since?
     status(req, res) {
       if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
