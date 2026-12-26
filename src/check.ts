@@ -109,7 +109,7 @@ function throwawayStorage(real: Storage, onWrite: (key: string) => unknown): Sto
   }) as unknown as Storage
 }
 
-export interface Log { asked: number; pressed: boolean; calls: CheckCall[]; goes: string[]; other: string[]; errors: string[]; pending: number; left: boolean }
+export interface Log { asked: number; /** When the last server call ended. */ answered: number; pressed: boolean; calls: CheckCall[]; goes: string[]; other: string[]; errors: string[]; pending: number; left: boolean }
 
 /** The same kind of answer with nothing in it: every list is empty. */
 export function emptied(text: string): string {
@@ -176,7 +176,7 @@ function guard(win: any, log: Log, options: CheckOptions): void {
       // A Next.js server action expects its own kind of answer. This one says "done, nothing to report".
       if (headers.has('next-action')) return new win.Response(parseInt(win.next?.version ?? '16') < 15 ? '0:["$@1",["development",null]]\n1:null\n' : '0:{"a":"$@1","f":"","b":"development"}\n1:null\n', { status: 200, headers: { 'content-type': 'text/x-component' } })
       return new win.Response(answer(body), { status: 200, headers: { 'content-type': 'application/json' } })
-    } finally { log.pending-- }
+    } finally { log.pending--; log.answered = performance.now() }
   })
 
   const XHR = win.XMLHttpRequest.prototype
@@ -188,7 +188,7 @@ function guard(win: any, log: Log, options: CheckOptions): void {
     const reads = onlyReads(method, new URL(url, win.document.baseURI).href, body, options.allow)
     const call = start(method, url, !reads, body)
     log.pending++
-    this.addEventListener('loadend', () => { log.pending--; if (reads) call.status = this.status || null })
+    this.addEventListener('loadend', () => { log.pending--; log.answered = performance.now(); if (reads) call.status = this.status || null })
     const bad = trouble(url)
     const wrong = bad === 'fail' || bad === 'loggedout'
     if (reads && !wrong && bad !== 'empty') return bad === 'slow' ? void setTimeout(() => send.call(this, body), SLOW_MS) : send.call(this, body)
@@ -305,7 +305,7 @@ export async function openCopy(options: CheckOptions): Promise<Copy> {
   if (!inTime) { frame.remove(); throw new Error('The hidden copy did not open') }
   const win = frame.contentWindow as any
   const doc = win.document as Document
-  const log: Log = { asked: 0, pressed: false, calls: [], goes: [], other: [], errors: [], pending: 0, left: false }
+  const log: Log = { asked: 0, answered: 0, pressed: false, calls: [], goes: [], other: [], errors: [], pending: 0, left: false }
   // Writing into an empty page keeps its window, so the guard is in place before your app starts.
   // The page also gets this page's address, so your app opens on the same screen.
   doc.open()
@@ -326,7 +326,8 @@ export async function openCopy(options: CheckOptions): Promise<Copy> {
         if (options.signal?.aborted || log.left) return
         const now = performance.now()
         if (now - t0 > maxWait) return
-        if (now - t0 >= minMs && log.pending === 0 && now - lastChange > 200) return
+        // After a server answered, an app may still be working out where to go next.
+        if (now - t0 >= minMs && log.pending === 0 && now - Math.max(lastChange, log.answered) > (log.answered ? 400 : 200)) return
       }
     },
     remove() { observer.disconnect(); frame.remove() },
