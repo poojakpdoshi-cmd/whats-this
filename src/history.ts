@@ -191,6 +191,30 @@ export class History {
     return { ok: true, edit: info(edit) }
   }
 
+  /** The kept edits, newest first, each with what it changed. */
+  timeline(): { info: EditInfo; changes: { file: string; before: string; after: string }[] }[] {
+    this.scan()
+    return this.state.edits.map((e) => ({ info: info(e), changes: e.files.map((f) => ({ file: f.file, before: this.read(f.before), after: this.read(f.after) })) })).reverse()
+  }
+
+  /** Back to how it was before this edit: that one and every edit after it, all or none. */
+  goBack(rev: string): UndoResult {
+    this.scan()
+    const from = this.state.edits.findIndex((e) => info(e).rev === rev)
+    if (from < 0) return { ok: false, reason: 'Your code changed again just now. Have a look, then try once more.' }
+    const gone = this.state.edits.slice(from)
+    const net = new Map<string, EditFile>()
+    for (const e of gone) for (const f of e.files) { const n = net.get(f.file); if (n) n.after = f.after; else net.set(f.file, { ...f }) }
+    const problem = this.put([...net.values()].filter((f) => f.before !== f.after).map((f) => ({ file: f.file, from: f.after, to: f.before })))
+    if (problem) return { ok: false, reason: problem }
+    this.state.edits = this.state.edits.slice(0, from)
+    // "Put the edit back" brings them back one at a time, oldest first.
+    this.state.undone.push(...[...gone].reverse())
+    this.close()
+    this.save()
+    return { ok: true, edit: info(gone[0]) }
+  }
+
   /** Changed your mind: puts the edit you took back in again. */
   redo(): UndoResult {
     this.scan()

@@ -66,6 +66,13 @@ describe.each([['16', 4330, []], ['14', 4331, ['next@14', 'react@18', 'react-dom
     await ui(page, '.tool').filter({ hasText: 'Map of your app' }).click()
     await heading(page, 'Your app has 5 pages')
     expect(await ui(page, '.panel').innerText()).toContain('POST /api/orders')
+    await ui(page, '.panel').getByRole('button', { name: 'Back', exact: true }).click()
+    await ui(page, '.tool').filter({ hasText: 'How does the shared link look?' }).click()
+    await heading(page, 'How the shared link looks')
+    await ui(page, '.panel').getByRole('button', { name: 'Back', exact: true }).click()
+    await ui(page, '.tool').filter({ hasText: 'What does it know about people?' }).click()
+    await heading(page, 'What your app knows about people')
+    expect(await ui(page, '.panel').innerText()).toContain('Email address')
     await page.close()
   }, 120_000)
 

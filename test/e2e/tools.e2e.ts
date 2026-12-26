@@ -35,6 +35,9 @@ describe('the tools in real Chromium', () => {
       configFile: false, root, cacheDir: path.resolve('node_modules/.vite-e2e-tools'), logLevel: 'silent',
       plugins: [whatsThis({ hint: false }), react(), tailwindcss(), {
         name: 'api', configureServer(s) {
+          // A picture of 2000 by 100 dots, 600 KB.
+          s.middlewares.use('/big.bmp', (_req, res) => { const b = Buffer.alloc(54 + 600_000, 200); b.fill(0, 0, 54); b.write('BM'); b.writeUInt32LE(b.length, 2); b.writeUInt32LE(54, 10); b.writeUInt32LE(40, 14); b.writeInt32LE(2000, 18); b.writeInt32LE(100, 22); b.writeUInt16LE(1, 26); b.writeUInt16LE(24, 28); res.setHeader('Content-Type', 'image/bmp'); res.end(b) })
+          s.middlewares.use('/api/slow', (_req, res) => { setTimeout(() => res.end('{}'), 1200) })
           s.middlewares.use('/api', (req, res) => {
             if (req.method !== 'GET') writes.push(`${req.method} ${req.url}`)
             res.setHeader('Content-Type', 'application/json'); res.end('{"notes":["Buy milk","Call Ravi"]}')
@@ -204,6 +207,53 @@ describe('the tools in real Chromium', () => {
       expect(text).toContain('The words on the button changed: "Log out" is now "Sign out".')
       expect(text).not.toContain('It changes how')
     } finally { fs.writeFileSync(app, before) }
+  }, 60_000)
+
+  it('goes back to an earlier version, over more than one edit', async () => {
+    const before = fs.readFileSync(app, 'utf8')
+    fs.writeFileSync(app, before.replace('My notes', 'First try'))
+    await page.getByText('First try').waitFor()
+    // An edit made on the page is always one of its own.
+    await altClick('h2.title')
+    await inBox('.change').getByRole('button', { name: 'Change the words or the look' }).click()
+    await inBox('.change input').first().fill('Second try')
+    await inBox('.change').getByRole('button', { name: 'Save it in my code' }).click()
+    await page.getByText('Second try').waitFor()
+    await tool('Earlier versions')
+    await heading('Earlier versions')
+    await inBox('.found li').filter({ hasText: 'The words "First try" are now "Second try".' }).waitFor()
+    await shot('versions')
+    await inBox('.found li').filter({ hasText: 'are now "First try"' }).getByRole('button', { name: /Go back to before this/ }).click()
+    await page.getByText('My notes').waitFor()
+    expect(fs.readFileSync(app, 'utf8')).toBe(before)
+  }, 60_000)
+
+  it('the shared link, personal data, words and speed', async () => {
+    await tool('How does the shared link look?')
+    await heading('How the shared link looks')
+    let text = await panel()
+    await shot('share')
+    expect(text).toContain('Its title is still the starter one ("Vite + React + TS").')
+    expect(text).toContain('It has no picture.')
+    await inBox('.panel .back').click()
+    await tool('What does it know about people?')
+    await heading('What your app knows about people')
+    text = await panel()
+    expect(text).toMatch(/What it asks for\s+Name\s+src\/App\.tsx, line \d+/)
+    await inBox('.panel .back').click()
+    await tool('Words explained')
+    expect(await panel()).toContain('A set of addresses where one program asks another for something.')
+    await inBox('.panel .back').click()
+    await page.evaluate(async () => {
+      const img = document.querySelector('img.photo') as HTMLImageElement
+      await Promise.all([fetch('/api/slow').then((r) => r.text()), new Promise((r) => { img.onload = r; img.src = '/big.bmp' })])
+    })
+    await tool('Why does it feel slow?')
+    await heading(/things? to look at/)
+    text = await panel()
+    await shot('speed')
+    expect(text).toMatch(/The call to \/api\/slow\s+It took 1\.\d seconds to answer\./)
+    expect(text).toContain('The picture is 2000 pixels wide but shows at 40, and people download 600 KB for it.')
   }, 60_000)
 
   it('speaks Hindi and Hinglish, and goes back to English', async () => {

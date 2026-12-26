@@ -327,7 +327,8 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
       return (t) => { p.textContent = t }
     },
     stopped: () => { const s = !!stopNow?.signal.aborted; if (!s) busy = false; return s },
-    problems: () => crashes,
+    problems: () => crashes, ignorePrefix: deps.ignorePrefix,
+    move: (data, done) => move(data, done),
   })
 
   const api: Panel = {

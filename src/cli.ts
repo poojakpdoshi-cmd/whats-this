@@ -16,6 +16,7 @@ const HELP = `WhatsThis: click anything in your app and learn the code behind it
   npx whats-this where pay button
                           Find the code behind ordinary words
   npx whats-this changes  What the last edit changed, in plain words
+  npx whats-this data     What your app knows about people, where it is kept and who else gets it
   npx whats-this tokens src/App.tsx:20:5
                           How many tokens a fix prompt for that part takes, and what the whole files take
   npx whats-this mcp      Start the MCP server (your coding agent runs this)
@@ -64,6 +65,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     if (!out) { console.log(text); return 0 }
     if (existsSync(out) && !readFileSync(out, 'utf8').startsWith('# Map of ')) { console.log(`${out} is there already and isn't a map, so it was left alone. Pick another name.`); return 1 }
     writeFileSync(out, text); console.log(`Saved ${out}.`)
+    return 0
+  }
+  if (command === 'data') {
+    const { dataReport, dataText } = await import('./privacy.js')
+    console.log(dataText(dataReport(process.cwd()), process.cwd().split(/[\\/]/).pop()))
     return 0
   }
   if (command === 'where') {

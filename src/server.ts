@@ -12,6 +12,7 @@ import { historyFor, lineDiff, type History } from './history.js'
 import { fixContext } from './context.js'
 import { launchCheck, launchHeadline, launchPrompt } from './audit.js'
 import { appMap, mapMarkdown } from './map.js'
+import { dataReport, dataText } from './privacy.js'
 import { whereIs } from './search.js'
 import { describeEdit } from './changes.js'
 import { applyEdit, editable } from './edit.js'
@@ -27,7 +28,7 @@ export interface HandlerContext {
   undo?: boolean
 }
 
-export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank' | 'launch' | 'map' | 'where' | 'changes' | 'editable' | 'edit' | 'crash' | 'pagecheck'
+export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank' | 'launch' | 'map' | 'where' | 'changes' | 'editable' | 'edit' | 'crash' | 'pagecheck' | 'timeline' | 'data'
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void
 
 const MAX_BODY = 20_000
@@ -145,7 +146,7 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
     undo: post((body, res) => {
       const h = history()
       if (!h) return send(res, 200, { ok: false, reason: 'Undo is turned off in your settings.' })
-      send(res, 200, body?.redo ? h.redo() : h.undo(str(body?.rev, 40)))
+      send(res, 200, body?.redo ? h.redo() : body?.back ? h.goBack(str(body.back, 40)) : h.undo(str(body?.rev, 40)))
     }),
     // Is it ready to launch? Reads the code only.
     launch(req, res) {
@@ -167,6 +168,17 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
       h.scan()
       send(res, 200, describeEdit(ctx.root(), h.lastChanges()))
     },
+    // Every edit that can still be taken back, in plain words.
+    timeline(req, res) {
+      if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
+      const h = history()
+      send(res, 200, h ? { edits: h.timeline().slice(0, 20).map(({ info, changes }) => ({ ...info, said: describeEdit(ctx.root(), changes) })) } : { off: true })
+    },
+    data(req, res) {
+      if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
+      const report = dataReport(ctx.root())
+      send(res, 200, { report, markdown: dataText(report, path.basename(ctx.root())) })
+    },
     editable: post((body, res) => send(res, 200, editable(ctx.root(), str(body?.loc, 300), str(body?.shown, 1000)))),
     // Edit in place: writes to one source file, through the Undo history.
     edit: post((body, res) => {
@@ -186,7 +198,7 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
     // What the phone, easy-to-use and "what if" checks found, so your coding agent can read it.
     pagecheck: post((body, res) => {
       const kind = str(body?.kind, 20)
-      if (!/^(phone|access|whatif)$/.test(kind)) return send(res, 400, { error: 'bad request' })
+      if (!/^(phone|access|whatif|speed|share)$/.test(kind)) return send(res, 400, { error: 'bad request' })
       const findings = (Array.isArray(body?.findings) ? body.findings.slice(0, 40) : []).map((f: any) => ({ what: str(f?.what, 200), lines: strings(f?.lines, 6, 300), ...(f?.loc ? { loc: str(f.loc, 300) } : {}) }))
       const old = readNote<PageCheckNote>(ctx.root(), 'pagechecks') ?? {}
       saveNote<PageCheckNote>(ctx.root(), 'pagechecks', { ...old, [kind]: { path: str(body?.path, 300), findings, at: new Date().toISOString() } })

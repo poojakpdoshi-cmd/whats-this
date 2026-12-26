@@ -4,6 +4,7 @@ import path from 'node:path'
 import ts from 'typescript'
 import { attrOf, attrText, elementsIn, isNext, lineIn, openFile, pagesOf, sourceFiles, wordsIn } from './project.js'
 import { looksSecret } from './secrets.js'
+import { packageNews } from './packages.js'
 import { riskChecks } from './explain.js'
 import { traceElement } from './trace.js'
 
@@ -106,6 +107,14 @@ export function launchCheck(root: string): LaunchItem[] {
       }
     }
   }
+
+  const news = packageNews(root)
+  for (const m of news.missing) {
+    if (m.there) add('look', 'A package works only by luck', "It is not in your package.json. It is here now because another package brought it along, and it can be gone after the next install.", m.file, m.line, { note: m.name })
+    else add('fix', "A package is used but not in your project", "It is not in your package.json, so your app can't start or build. AI tools sometimes make up package names: check on npmjs.com that it is real and well known before you install it.", m.file, m.line, { note: m.name })
+  }
+  const pkgText = news.unused.length ? read(root, 'package.json').split('\n') : []
+  for (const name of news.unused) add('tidy', 'A package may not be used', 'WhatsThis found nothing that uses it. Fewer packages means fewer updates and risks. Check before you remove one.', 'package.json', Math.max(1, pkgText.findIndex((l) => l.includes(`"${name}"`)) + 1), { note: name })
 
   // --- the page's own title, icon and settings files ---
   const html = read(root, 'index.html')

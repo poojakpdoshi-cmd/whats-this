@@ -5,6 +5,10 @@ import { accessCheck } from './access.js'
 import { phoneCheck, PHONE } from './phone.js'
 import { whatIfPage, whatIfPart } from './whatif.js'
 import { yourFrames, type Problem } from './crashwatch.js'
+import { speedCheck, watchShifts } from './speed.js'
+import { shareCard } from './share.js'
+import { WORDS } from './words.js'
+import { getLang } from './i18n.js'
 import type { PageFinding } from './findings.js'
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => HTMLElementTagNameMap[K]
@@ -29,6 +33,9 @@ export interface ToolsDeps {
   stopped: () => boolean
   /** Where windows on top of the page go. */
   root: () => ShadowRoot
+  ignorePrefix: string[]
+  /** Takes edits back or puts them in again, then checks the page if it was remembered. */
+  move: (data: object, done: string) => Promise<void>
   problems: () => { list: Problem[]; clear: () => void }
 }
 
@@ -55,10 +62,17 @@ export const TOOLS_CSS = `
 .phonebar { position: fixed; left: 50%; top: 8px; transform: translateX(-50%); z-index: 2147483647; font: 13px/1.4 system-ui, sans-serif; background: #1f2328; color: #fff; padding: 8px 12px; border-radius: 10px; display: flex; gap: 12px; align-items: center; }
 .phonebar button { font: inherit; border: 1px solid #fff; border-radius: 6px; background: none; color: #fff; cursor: pointer; padding: 2px 10px; }
 .shade { position: fixed; inset: 0; z-index: 2147483640; background: rgba(0,0,0,.6); }
+.sharecard { border: 1px solid #d0d7de; border-radius: 8px; overflow: hidden; margin: 8px 0 12px; padding-bottom: 8px; }
+.sharecard img, .sharecard .nopic { display: block; width: 100%; aspect-ratio: 1.91; object-fit: cover; background: #eaeef2; color: #59636e; }
+.sharecard .nopic { display: grid; place-items: center; font-size: 13px; }
+.sharecard b, .sharecard span { display: block; padding: 4px 10px 0; } .sharecard span { padding-top: 0; font-size: 13px; }
+.panel h3 { font-size: 13px; margin: 12px 0 6px; }
+.words { margin: 0; } .words dt { font-weight: 600; margin-top: 10px; } .words dd { margin: 0; }
 .lang { font: inherit; font-size: 12px; border: 1px solid #d0d7de; border-radius: 5px; background: #fff; color: #1f2328; padding: 2px 4px; }
 @media (prefers-color-scheme: dark) {
   .tools .tool, .change .plainbtn, .whatif .plainbtn, .codebox { background: #21262d; color: #e6edf3; border-color: #30363d; }
   .find input, .change input, .change select, .lang { background: #0d1117; color: #e6edf3; border-color: #30363d; }
+  .sharecard { border-color: #30363d; } .sharecard .nopic { background: #21262d; color: #9da7b3; }
   .panel .back { color: #6ea8fe; } .change .muted, .whatif .muted { color: #9da7b3; }
   .found .bad .state, .found .fix .state { color: #ff7b72; } .found .look .state { color: #e3b341; } .found .good .state { color: #56d364; }
 }
@@ -313,21 +327,108 @@ export function makeTools(d: ToolsDeps) {
     } catch { failed('What went wrong?') }
   }
 
+  const shifts = watchShifts()
+  const speed = () => {
+    const list = speedCheck(document, shifts.list, d)
+    void saveNote('speed', list)
+    const body = d.screen(count(list, 'Nothing here makes it slow'))
+    if (list.length) body.append(findingList(list))
+    body.append(el('p', 'muted', 'Measured on this page, on your computer. Your code itself always loads slower here than in the finished app, so that is not counted.'))
+  }
+
+  const share = async () => {
+    d.busy('How does the shared link look?', 'Reading the page the way WhatsApp does...')
+    try {
+      const html = await (await fetch(location.href, { headers: { Accept: 'text/html' }, cache: 'no-store' })).text()
+      const c = shareCard(html, location.href)
+      if (d.stopped()) return
+      void saveNote('share', c.findings)
+      const body = d.screen('How the shared link looks')
+      const card = el('div', 'sharecard keep')
+      if (c.image) { const i = el('img'); i.src = c.image; i.alt = ''; i.addEventListener('error', () => i.replaceWith(el('div', 'nopic', 'The picture did not load'))); card.append(i) } else card.append(el('div', 'nopic', 'No picture'))
+      card.append(el('b', '', c.title || location.host), el('span', 'line', c.description), el('span', 'muted line', location.host))
+      body.append(card)
+      if (c.findings.length) body.append(findingList(c.findings))
+      body.append(el('p', 'muted', 'WhatsApp, X, Slack and others read only what your server sends, before any of your code runs. Each draws it a little differently, and they keep an old picture for a while.'))
+    } catch { failed('How does the shared link look?') }
+  }
+
+  const people = async () => {
+    d.busy('What does it know about people?', 'Reading your code...')
+    try {
+      const { report: r, markdown } = await d.get('data')
+      if (d.stopped()) return
+      const body = d.screen('What your app knows about people')
+      const block = (title: string, list: { what: string; places: { file: string; line: number }[] }[], none: string) => {
+        body.append(el('h3', '', title))
+        if (!list.length) return void body.append(el('p', 'muted', none))
+        const ul = el('ul', 'found')
+        for (const i of list) { const li = el('li'); li.append(el('b', '', i.what), el('span', 'muted line', i.places.slice(0, 3).map((p) => `${p.file}, line ${p.line}`).join('; '))); ul.append(li) }
+        body.append(ul)
+      }
+      block('What it asks for', r.asks, 'No boxes for personal details found.')
+      block('What it keeps', r.keeps, 'Nothing found.')
+      block('Who else gets something', r.shares, 'No outside services found.')
+      for (const l of r.look) body.append(el('p', '', l))
+      body.append(copyText('Ask your AI for a privacy page', () => `Write a short, honest privacy page for my app in simple words, from these facts. Leave blanks like [your email] for what you don't know, and don't make anything up.\n\n${markdown}`), ' ', copyText('Copy the list', () => markdown))
+      body.append(el('p', 'muted', 'It reads the code in this folder only. It is a starting point, not legal advice.'))
+    } catch { failed('What does it know about people?') }
+  }
+
+  const ago = (at: number) => { const m = Math.round((Date.now() - at) / 60_000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago` }
+  const timeline = async () => {
+    d.busy('Earlier versions', 'Reading your edits...')
+    try {
+      const t = await d.get('timeline')
+      if (d.stopped()) return
+      const body = d.screen('Earlier versions')
+      if (t.off) return void body.append(el('p', '', 'Undo is turned off in your settings, so WhatsThis does not keep track of edits.'))
+      if (!t.edits.length) return void body.append(el('p', '', 'No edits yet. WhatsThis keeps the last 30 from the moment you first open your app with it.'))
+      const ul = el('ul', 'found')
+      t.edits.forEach((e: any, i: number) => {
+        const li = el('li')
+        const lines = e.said.files.flatMap((f: any) => [...f.warn, ...f.lines])
+        li.append(el('b', '', ago(e.at)), el('span', 'muted line', e.files.slice(0, 3).map((f: any) => f.file.split('/').pop()).join(', ') + (e.files.length > 3 ? ` and ${e.files.length - 3} more` : '')))
+        for (const l of lines.slice(0, 3)) li.append(el('span', 'line', l))
+        li.append(button(i ? `Go back to before this (${i + 1} edits)` : 'Go back to before this', 'copy', () => void d.move({ back: e.rev }, 'Went back to an earlier version')))
+        ul.append(li)
+      })
+      body.append(ul, el('p', 'muted', 'Going back changes your source files, and only those. "Put the edit back" on the first screen brings the edits in again, one at a time.'))
+    } catch { failed('Earlier versions') }
+  }
+
+  const words = () => {
+    const body = d.screen('Words explained')
+    const at = getLang() === 'hinglish' ? 2 : getLang() === 'hi' ? 3 : 1
+    const list = el('dl', 'words keep')
+    for (const w of WORDS) list.append(el('dt', '', w[0]), el('dd', '', w[at]))
+    body.append(list)
+  }
+
   /** The part of the first screen with everything else on it. */
   const menu = (openTour: () => void, language: HTMLElement) => {
     const box = el('div', 'tools')
-    const grid = el('div', 'grid')
+    let grid = el('div', 'grid')
     const tool = (text: string, hint: string, run: () => void) => { const b = button(text, 'tool', run); b.title = hint; grid.append(b) }
+    const group = (title: string) => { grid = el('div', 'grid'); box.append(el('h3', '', title), grid) }
+    box.append(el('h3', '', 'Find something'), finder())
     const n = d.problems().list.length
+    group('Check it before others use it')
     if (n) tool(`What went wrong? (${n})`, 'Errors your app had, in plain words', () => void crash())
-    tool('What did the last edit change?', 'In plain words, file by file', () => void changes())
     tool('Is it ready to launch?', 'What to fix before other people use it', () => void launch())
     tool('What if the server fails?', 'Errors, slow answers, empty answers, logged out', () => void whatIf())
     tool('Does it fit a phone?', 'What sticks out, is cut off or too small to tap', () => void phone())
     tool('Can everyone use it?', 'Names, labels, colors, keyboard', access)
-    tool('Map of your app', 'Pages, parts, server calls and data', () => void map())
+    tool('Why does it feel slow?', 'Big pictures, slow or repeated calls, a page that jumps', speed)
+    tool('How does the shared link look?', 'On WhatsApp, X, Slack', () => void share())
+    group('Understand it')
+    tool('What did the last edit change?', 'In plain words, file by file', () => void changes())
+    tool('Earlier versions', 'Go back to before any of the last edits', () => void timeline())
     tool("What's on this page?", 'Everything you can click or type in', openTour)
-    box.append(el('h3', '', 'More tools'), finder(), grid, language)
+    tool('Map of your app', 'Pages, parts, server calls and data', () => void map())
+    tool('What does it know about people?', 'Personal details, where they are kept, who gets them', () => void people())
+    tool('Words explained', 'API, state, 404 and more', words)
+    box.append(language)
     return box
   }
 
@@ -410,5 +511,5 @@ export function makeTools(d: ToolsDeps) {
     target.append(start)
   }
 
-  return { menu, crash, changes, whatIfInto, changeInto, destroy: () => closeView() }
+  return { menu, crash, changes, whatIfInto, changeInto, destroy: () => { closeView(); shifts.stop() } }
 }

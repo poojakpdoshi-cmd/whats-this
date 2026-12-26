@@ -20,6 +20,25 @@ beforeEach(() => {
 })
 
 describe('Undo', () => {
+  it('goes back over several edits at once, and brings them in again one at a time', () => {
+    const h = start()
+    put('src/App.tsx', 'two\n'); h.scan(); later()
+    put('src/App.tsx', 'three\n'); put('src/new.ts', 'new'); h.scan(); later()
+    put('src/App.tsx', 'four\n'); h.scan(); later()
+    const t = h.timeline()
+    expect(t.map((e) => e.changes.length)).toEqual([1, 2, 1])
+    expect(t[0].changes[0]).toEqual({ file: 'src/App.tsx', before: 'three\n', after: 'four\n' })
+    expect(h.goBack('nope').ok).toBe(false)
+    expect(h.goBack(t[1].info.rev).ok).toBe(true)
+    expect(get('src/App.tsx')).toBe('two\n')
+    expect(fs.existsSync(file('src/new.ts'))).toBe(false)
+    expect(h.timeline()).toHaveLength(1)
+    expect(h.redo().ok).toBe(true)
+    expect(get('src/App.tsx')).toBe('three\n'); expect(get('src/new.ts')).toBe('new')
+    expect(h.redo().ok).toBe(true)
+    expect(get('src/App.tsx')).toBe('four\n')
+  })
+
   it('takes back only the last edit, over several files, and can put it back', () => {
     const h = start()
     const mark = h.mark()

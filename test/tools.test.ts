@@ -16,6 +16,8 @@ import { contrast } from '../src/access'
 import { originalPlace, parseStack } from '../src/crashwatch'
 import { translate } from '../src/i18n'
 import { LOOKS, setLook } from '../src/tools'
+import { dataReport, dataText } from '../src/privacy'
+import { packageNews } from '../src/packages'
 import { pagesOf } from '../src/project'
 import { tagJsx } from '../src/tag'
 
@@ -137,6 +139,35 @@ describe('what the last edit changed', () => {
     expect(readLastEdit(root)).toEqual([{ file: 'src/a.ts', before: 'a', after: 'bb' }])
     expect(get('node_modules/.cache/whats-this/history/index.json')).toBe(index)
     expect(readLastEdit(path.join(root, 'src'))).toBeNull()
+  })
+})
+
+describe('packages', () => {
+  it('finds ones that are not listed, and ones nothing uses', () => {
+    put('package.json', JSON.stringify({ dependencies: { react: '1', dayjs: '1', leftpad: '1', 'my-font': '1', '@scope/a': '1' }, devDependencies: { vite: '1' } }))
+    put('tsconfig.json', '{ "compilerOptions": { "paths": { "@/*": ["./src/*"], "lib/*": ["./src/lib/*"] } } }')
+    put('node_modules/lucky/index.js', '')
+    put('src/a.tsx', "import fs from 'node:fs'\nimport path from 'path'\nimport { x } from '@/b'\nimport y from 'lib/z'\nimport d from 'dayjs/plugin/utc'\nimport q from '@scope/a/sub'\nimport type { T } from 'only-types'\nimport made from 'react-magic-pay'\nimport l from 'lucky'\nconst m = import('./c')\n")
+    put('src/a.css', '@import "my-font/index.css";')
+    expect(packageNews(root)).toEqual({ missing: [{ name: 'react-magic-pay', file: 'src/a.tsx', line: 8, there: false }, { name: 'lucky', file: 'src/a.tsx', line: 9, there: true }], unused: ['leftpad'] })
+    expect(titles()).toEqual(['A package is used but not in your project', 'A package works only by luck', 'A package may not be used'])
+    fs.rmSync(path.join(root, 'package.json'))
+    expect(packageNews(root)).toEqual({ missing: [], unused: [] })
+  })
+})
+
+describe('personal data', () => {
+  it('lists what is asked, kept and shared', () => {
+    put('src/A.tsx', "import Stripe from 'stripe'\nexport function A() {\n  localStorage.setItem('password', p)\n  fetch('https://api.other.com/x')\n  return <form><input type=\"email\" /><input placeholder=\"Phone number\" /><input type=\"search\" name=\"name\" /><input type=\"file\" /></form>\n}")
+    const r = dataReport(root)
+    expect(r.asks.map((a) => a.what)).toEqual(['Email address', 'Phone number', 'Files or photos'])
+    expect(r.keeps.map((a) => a.what)).toEqual([`"password" in the person's own browser`])
+    expect(r.shares.map((a) => a.what)).toEqual(['Stripe (payments): card details and what people buy', 'api.other.com (called from your code)'])
+    expect(r.look[0]).toContain('should never be kept there')
+    expect(r.look[1]).toContain('no privacy page')
+    put('src/Privacy.tsx', 'export const Privacy = () => <p>x</p>')
+    expect(dataReport(root).look).toHaveLength(1)
+    expect(dataText(r)).toContain('## What it asks for')
   })
 })
 

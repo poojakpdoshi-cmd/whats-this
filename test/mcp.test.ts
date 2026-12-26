@@ -36,7 +36,7 @@ describe('MCP server over stdio (as Claude Code or Cursor would start it)', () =
     await client.connect(transport)
     try {
       const tools = (await client.listTools()).tools.map((t) => t.name).sort()
-      expect(tools).toEqual(['whatsthis_app_map', 'whatsthis_break_check', 'whatsthis_error', 'whatsthis_explain', 'whatsthis_last_click', 'whatsthis_last_edit', 'whatsthis_launch_check', 'whatsthis_page_checks', 'whatsthis_problem', 'whatsthis_recent_clicks', 'whatsthis_where_is'])
+      expect(tools).toEqual(['whatsthis_app_map', 'whatsthis_break_check', 'whatsthis_error', 'whatsthis_explain', 'whatsthis_last_click', 'whatsthis_last_edit', 'whatsthis_launch_check', 'whatsthis_page_checks', 'whatsthis_personal_data', 'whatsthis_problem', 'whatsthis_recent_clicks', 'whatsthis_where_is'])
 
       expect(textOf(await client.callTool({ name: 'whatsthis_last_click', arguments: {} }))).toMatch(/^Nothing has been clicked yet/)
 
@@ -66,6 +66,7 @@ describe('MCP server over stdio (as Claude Code or Cursor would start it)', () =
       expect(await ask('whatsthis_app_map')).toContain('- POST /api/orders (`src/api/orders.ts`)')
       expect(await ask('whatsthis_where_is', { words: 'pay button' })).toContain('src/App.tsx, line 20')
       expect(await ask('whatsthis_launch_check')).toContain('A button can be pressed twice while it works')
+      expect(await ask('whatsthis_personal_data')).toContain('# What my app knows about people')
       expect(await ask('whatsthis_error')).toMatch(/^No error has been explained yet/)
       expect(await ask('whatsthis_page_checks')).toMatch(/^None of these checks has been run yet/)
       expect(await ask('whatsthis_last_edit')).toMatch(/edit/)

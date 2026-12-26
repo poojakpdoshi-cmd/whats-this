@@ -126,10 +126,15 @@ Under **More tools** in the same panel:
 | --- | --- |
 | **What went wrong?** | When your app crashes, the button turns red. One press explains the error in plain words, with the file, the line and a fix prompt. Typos that stop your code from loading too (Vite). |
 | **What did the last edit change?** | Your AI's last edit, file by file, without code: new and missing buttons, changed words, server calls that came or went. It warns when a field was renamed in one file and others still use the old name. |
-| **Is it ready to launch?** | One list from your code: keys in the code, `localhost` addresses, links to pages that don't exist, buttons that do nothing, filler text, starter titles, `console.log` lines, missing error messages. |
+| **Is it ready to launch?** | One list from your code: keys in the code, `localhost` addresses, links to pages that don't exist, packages your project doesn't have (AI tools sometimes make them up), buttons that do nothing, filler text, starter titles, `console.log` lines, missing error messages. |
 | **What if the server fails?** | How the page and each part cope with a server error, a slow server, an empty answer and a logged-out one. It finds "Paid. Thank you!" after a failed payment. |
 | **Does it fit a phone?** | What sticks out, is cut off or is too small to tap at 360 pixels wide, and a phone-size copy you can use. |
 | **Can everyone use it?** | Missing labels and descriptions, colors that are hard to read, buttons a keyboard can't reach. |
+| **Why does it feel slow?** | Pictures far bigger than they show, server calls that are slow or repeated, and a page that jumps while it loads. |
+| **How does the shared link look?** | The card people see when your link is shared on WhatsApp, X or Slack, and what's missing from it. |
+| **Earlier versions** | Your last edits in plain words. Go back to before any of them, and bring them in again one at a time. Without git. |
+| **What does it know about people?** | Which personal details your app asks for, where they are kept, and which outside services get something. It can ask your AI for a privacy page. |
+| **Words explained** | API, state, 404, `.env` and 26 more, in English, Hinglish or Hindi. |
 | **Map of your app** | Pages, the parts on them, their server calls and data. Copy it for your AI, or save it as Markdown. |
 | **Where is... the pay button?** | Type ordinary words, get the part of the page and its code. |
 
@@ -154,6 +159,7 @@ npx whats-this check               # is it ready to launch? (--strict fails a bu
 npx whats-this map --out=MAP.md    # the map as a file
 npx whats-this where pay button    # find the code behind ordinary words
 npx whats-this changes             # what the last edit changed
+npx whats-this data                # what your app knows about people
 ```
 
 ## Plain-words explanations
@@ -188,7 +194,7 @@ If you already use Claude Code or Cursor, they can explain what you click, at no
 { "mcpServers": { "whats-this": { "command": "npx", "args": ["whats-this", "mcp"] } } }
 ```
 
-Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets eleven tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above), `whatsthis_break_check` (what the last check found), `whatsthis_error` (the last crash), `whatsthis_last_edit`, `whatsthis_launch_check`, `whatsthis_app_map`, `whatsthis_where_is` and `whatsthis_page_checks` (what the phone, easy-to-use and "What if?" checks found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
+Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets twelve tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above), `whatsthis_break_check` (what the last check found), `whatsthis_error` (the last crash), `whatsthis_last_edit`, `whatsthis_launch_check`, `whatsthis_app_map`, `whatsthis_where_is`, `whatsthis_personal_data` and `whatsthis_page_checks` (what the phone, easy-to-use, speed, sharing and "What if?" checks found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
 
 ## Works with how AI builders write apps
 

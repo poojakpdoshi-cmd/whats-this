@@ -12,6 +12,7 @@ import { traceElement } from './trace.js'
 import { fixContext } from './context.js'
 import { launchCheck, launchText } from './audit.js'
 import { appMap, mapMarkdown } from './map.js'
+import { dataReport, dataText } from './privacy.js'
 import { hitsText, whereIs } from './search.js'
 import { changesText, describeEdit } from './changes.js'
 import { readLastEdit } from './history.js'
@@ -137,13 +138,19 @@ export function createMcpServer(root: string): McpServer {
     inputSchema: { words: z.string().describe('What the person calls it, like "the pay button"') },
   }, async ({ words }) => text(hitsText(whereIs(root, words))))
 
+  server.registerTool('whatsthis_personal_data', {
+    title: 'What does the app know about people?',
+    description: 'Which personal details the app asks for, where they are kept and which outside services get something, with files and lines. Use it for a privacy page, or when they ask where the data goes.',
+    inputSchema: {},
+  }, async () => text(dataText(dataReport(root))))
+
   server.registerTool('whatsthis_page_checks', {
-    title: 'Phone, easy-to-use and "what if" checks',
-    description: 'What the person\'s last checks in the browser found: does the page fit a phone, can everyone use it, and what happens when the server fails, is slow, sends nothing or says they are logged out. Use it when they ask you to fix those.',
+    title: 'Phone, easy-to-use, speed, sharing and "what if" checks',
+    description: 'What the person\'s last checks in the browser found: does the page fit a phone, can everyone use it, what makes it slow, how its shared link looks, and what happens when the server fails, is slow, sends nothing or says they are logged out. Use it when they ask you to fix those.',
     inputSchema: {},
   }, async () => {
     const all = readNote<PageCheckNote>(root, 'pagechecks') ?? {}
-    const names = { phone: 'Does it fit a phone?', access: 'Can everyone use it?', whatif: 'What if the server fails?' }
+    const names = { phone: 'Does it fit a phone?', access: 'Can everyone use it?', whatif: 'What if the server fails?', speed: 'Why does it feel slow?', share: 'How does the shared link look?' }
     const out = (Object.keys(names) as (keyof typeof names)[]).filter((k) => all[k]).map((k) => {
       const c = all[k]!
       return `${names[k]} Checked ${c.path} at ${c.at}.\n${c.findings.length ? c.findings.map((f) => `- ${f.what}${f.loc ? ` [${f.loc}]` : ''}: ${f.lines.join(' ')}`).join('\n') : 'Nothing found.'}`
