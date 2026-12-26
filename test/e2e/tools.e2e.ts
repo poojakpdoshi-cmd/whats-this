@@ -261,6 +261,8 @@ describe('the tools in real Chromium', () => {
     await inBox('select.lang').selectOption('hi')
     expect(await panel()).toContain('सर्वर फ़ेल हो जाए तो?')
     await shot('hindi-panel')
+    // How tall the panel gets depends on the fonts of the computer, so it can cover the button.
+    await inBox('.panel .close').click()
     await altClick('button.buy')
     await inBox('.steps ol').waitFor()
     const card = await inBox('.card').innerText()
@@ -268,6 +270,7 @@ describe('the tools in real Chromium', () => {
     expect(card).toContain('यह एक बटन है जिस पर "Pay Rs 30" लिखा है')
     expect(card).toContain('जब आप क्लिक करते हैं:')
     expect(card).toContain('आपका ऐप "buy" चलाता है।')
+    await inBox('.launch').click()
     await inBox('select.lang').selectOption('hinglish')
     expect(await inBox('.card').innerText()).toContain('Yeh ek button hai jis par "Pay Rs 30" likha hai')
     await inBox('select.lang').selectOption('en')
