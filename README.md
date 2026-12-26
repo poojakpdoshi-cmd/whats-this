@@ -118,6 +118,44 @@ It also says how big the message is, next to how big the files behind that part 
 
 These are small apps. The longer your files, the more it saves. Check any part yourself with `npx whats-this tokens src/App.tsx:20:5`.
 
+## More tools
+
+Under **More tools** in the same panel:
+
+| Tool | What it tells you |
+| --- | --- |
+| **What went wrong?** | When your app crashes, the button turns red. One press explains the error in plain words, with the file, the line and a fix prompt. Typos that stop your code from loading too (Vite). |
+| **What did the last edit change?** | Your AI's last edit, file by file, without code: new and missing buttons, changed words, server calls that came or went. It warns when a field was renamed in one file and others still use the old name. |
+| **Is it ready to launch?** | One list from your code: keys in the code, `localhost` addresses, links to pages that don't exist, buttons that do nothing, filler text, starter titles, `console.log` lines, missing error messages. |
+| **What if the server fails?** | How the page and each part cope with a server error, a slow server, an empty answer and a logged-out one. It finds "Paid. Thank you!" after a failed payment. |
+| **Does it fit a phone?** | What sticks out, is cut off or is too small to tap at 360 pixels wide, and a phone-size copy you can use. |
+| **Can everyone use it?** | Missing labels and descriptions, colors that are hard to read, buttons a keyboard can't reach. |
+| **Map of your app** | Pages, the parts on them, their server calls and data. Copy it for your AI, or save it as Markdown. |
+| **Where is... the pay button?** | Type ordinary words, get the part of the page and its code. |
+
+![What if the server fails](docs/what-if.png)
+
+"What if?" is acted out in the same hidden copy as Break check: your real server is never told that anything is wrong, and nothing is saved, ordered or deleted. It tries the page itself and up to six parts. In Next.js, data that your server puts into the page before it arrives can't be tried this way. The launch check reads code, so it can't see how your server is set up. Treat all of these as help, not as a guarantee.
+
+### Change words and looks on the page
+
+![Changing a heading on the page](docs/change.png)
+
+Alt + click a part and press **Change the words or the look**. Type new words, or pick a size, color or corners if you use Tailwind, and it is saved in your source file. **Undo** takes back exactly that. It only changes words and class names that are written right in your code, checks that the file still reads as code first, never touches files outside your project, and stops if the code changed since you clicked. With `undo: false` it is off.
+
+### Hindi and Hinglish
+
+Pick **हिन्दी** or **Hinglish** at the bottom of the panel. Cards, steps, risks and the main screens change; a sentence that isn't translated yet stays in English. If you use an AI model for explanations, it answers in that language. Messages you copy for your AI stay in English.
+
+### In the terminal
+
+```sh
+npx whats-this check               # is it ready to launch? (--strict fails a build when something must be fixed)
+npx whats-this map --out=MAP.md    # the map as a file
+npx whats-this where pay button    # find the code behind ordinary words
+npx whats-this changes             # what the last edit changed
+```
+
 ## Plain-words explanations
 
 At the top of the card WhatsThis says what the thing is for, where the data goes and what could break. You choose how:
@@ -150,7 +188,7 @@ If you already use Claude Code or Cursor, they can explain what you click, at no
 { "mcpServers": { "whats-this": { "command": "npx", "args": ["whats-this", "mcp"] } } }
 ```
 
-Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets five tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above) and `whatsthis_break_check` (what the last check found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
+Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets eleven tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above), `whatsthis_break_check` (what the last check found), `whatsthis_error` (the last crash), `whatsthis_last_edit`, `whatsthis_launch_check`, `whatsthis_app_map`, `whatsthis_where_is` and `whatsthis_page_checks` (what the phone, easy-to-use and "What if?" checks found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
 
 ## Works with how AI builders write apps
 
@@ -181,7 +219,7 @@ Everything above works in Next.js too: Alt + click, **Do it for real and watch**
 | Next.js 14 (`next dev`) | works | works |
 | Next.js 14 with `--turbo` | off, and it says so | off, and it says so |
 
-In the Pages Router, code in `getServerSideProps` and `getStaticProps` is not explained yet.
+Parts that show data say where it comes from: `getServerSideProps` and `getStaticProps` in the Pages Router, `async` components in the App Router, and `useEffect` in the browser. It looks in the page's own file, so a part in another file that gets the data passed in doesn't say so yet.
 
 How it fits in: in `next dev` only, a small step tags your files as Next.js compiles them, and the overlay talks to addresses under `/_next/static/__whatsthis` on your own dev server. `next build` and `next start` are untouched. If a login check of yours (`proxy.ts` or `middleware.ts`) also covers `/_next/static`, leave that path out of it, as the Next.js docs suggest.
 

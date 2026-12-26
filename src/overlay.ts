@@ -7,6 +7,8 @@
 import { parseLoc, shortFile, type SourceLocation } from './loc.js'
 import { record, summarize } from './recorder.js'
 import { mountPanel, PANEL_CSS, type Panel } from './panel.js'
+import type { SentFrame } from './crashwatch.js'
+import { getLang, translateTree } from './i18n.js'
 
 export interface OverlayOptions {
   /** Absolute project root, used for "Open in editor" links. */
@@ -45,8 +47,8 @@ export interface ExplanationLike {
 }
 export interface ModelConfigLike { mode: string; sendsCode: boolean; label: string; provider: string | null }
 
-export interface TraceStepLike { text: string; depth: number; fn?: string; file?: string; line?: number }
-export interface TraceLike { handlers: { event: string; steps: TraceStepLike[] }[]; files: string[] }
+export interface TraceStepLike { text: string; depth: number; kind?: string; server?: boolean; fn?: string; file?: string; line?: number }
+export interface TraceLike { handlers: { event: string; steps: TraceStepLike[] }[]; before?: { event: string; steps: TraceStepLike[] }[]; files: string[] }
 
 export interface ClickInfo {
   element: Element
@@ -225,7 +227,7 @@ const CSS = `
 .steps h3 { font-size: 13px; margin: 10px 0 4px; }
 .steps ol { margin: 0 0 6px; padding-left: 20px; }
 .steps li { margin: 2px 0; }
-.steps li.inner { list-style: none; margin-left: -4px; color: #59636e; }
+.steps li.inner { counter-increment: list-item 0; list-style: none; margin-left: -4px; color: #59636e; }
 .steps li.inner::before { content: "↳ "; }
 .run { margin-top: 8px; font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid #2f6feb; background: #2f6feb; color: #fff; cursor: pointer; }
 .run:disabled { opacity: .6; cursor: default; }
@@ -262,6 +264,9 @@ export interface Overlay {
   close(): void
   /** Lists what every interactive part of the page does (Alt + Shift + W). */
   tour(): Promise<void>
+  /** A problem your dev server reported, like a typo. Shown on the WhatsThis button. */
+  problem(message: string, frames: SentFrame[]): void
+  clearProblems(): void
   destroy(): void
 }
 
@@ -297,6 +302,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
     window.removeEventListener('scroll', placeMarks, true); window.removeEventListener('resize', placeMarks)
   }
 
+  const stopTranslating = translateTree(shadow)
+
   const hide = () => { box.style.display = 'none'; tag.style.display = 'none' }
   const highlight = (info: ClickInfo) => {
     const r = info.element.getBoundingClientRect()
@@ -329,7 +336,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         const res = await fetch(options.explainUrl!, {
           method: 'POST',
           headers: { 'x-whats-this': '1', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ loc: locKey(info.location), form: info.form ? locKey(info.form) : undefined, facts: { kind: info.kind, label: info.label, components: info.components } }),
+          body: JSON.stringify({ loc: locKey(info.location), form: info.form ? locKey(info.form) : undefined, facts: { kind: info.kind, label: info.label, components: info.components }, ...(getLang() === 'en' ? {} : { lang: getLang() }) }),
         })
         if (!current()) return
         renderExplanation(target, res.ok ? await res.json() : null, info, slots)
@@ -369,6 +376,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       const steps = section('steps')
       const plain = section('plain')
       const live = canRunForReal(info) ? section('live') : null
+      const whatIf = panel ? section('whatif') : null
+      const change = panel ? section('change') : null
       const wrong = panel ? section('wrong') : null
       const details = section('details')
       const footer = section('footer')
@@ -386,6 +395,7 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         explainInto(plain, info, () => opened === openCount, { summary, footer })
       }
       let lastRun: string[] = []
+      if (change) panel!.changeInto(change, info)
       if (wrong) panel!.wrongInto(wrong, info, () => lastRun)
       if (live) {
         const run = document.createElement('button'); run.className = 'run'; run.type = 'button'
@@ -422,6 +432,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
             renderTrace(steps, trace, details)
             // The step list says the same thing in more detail, so drop the short version.
             if (trace?.handlers.length) actions.textContent = ''
+            // Only worth asking for parts that talk to a server when you use them.
+            if (whatIf && trace?.handlers.some((h) => h.steps.some((s) => s.kind === 'network' || s.server || s.kind === 'database'))) panel!.whatIfInto(whatIf, locKey(info.location))
           })
           .catch(() => { if (opened === openCount) steps.textContent = '' })
       }
@@ -467,7 +479,10 @@ export function mountOverlay(options: OverlayOptions): Overlay {
         for (const [loc, line] of Object.entries(lines as Record<string, string>)) { const row = rows.get(loc); if (row) row.textContent = line }
       } catch { /* keep the short lines */ }
     },
+    problem: (message, frames) => panel?.problem(message, frames),
+    clearProblems: () => panel?.clearProblems(),
     destroy() {
+      stopTranslating()
       window.removeEventListener('mousemove', onMove, true)
       window.removeEventListener('click', onClick, true)
       for (const type of PRESS) window.removeEventListener(type, swallow as EventListener, true)
@@ -524,6 +539,8 @@ export function mountOverlay(options: OverlayOptions): Overlay {
       ignorePrefix: [options.ignorePrefix ?? options.toolsUrl].flat(),
       parts: (doc) => interactiveParts(doc, attribute),
       openTour: () => void overlay.tour(), copy: copyText,
+      attribute, inspect: (el) => inspect(el, attribute),
+      openPart: (loc) => { const el = document.querySelector(`[${attribute}="${CSS_escape(loc)}"]`); const info = el && inspect(el, attribute); if (info) { info.element.scrollIntoView?.({ block: 'center' }); overlay.open(info) } return !!info },
       // Take the page's own copy of a part, wherever the check found it.
       show: (loc) => { const el = document.querySelector(`[${attribute}="${CSS_escape(loc)}"]`); const info = el && inspect(el, attribute); if (info) { info.element.scrollIntoView?.({ block: 'center' }); highlight(info) } else hide() },
       unshow: hide,
@@ -677,8 +694,10 @@ export async function loadTrace(url: string, loc: SourceLocation, form?: SourceL
 /** Shows "When you click it" with numbered steps. Steps done by a called function are indented. */
 export function renderTrace(target: HTMLElement, trace: TraceLike | null, filesInto?: HTMLElement): void {
   target.textContent = ''
-  if (!trace || !trace.handlers.length) return
-  for (const h of trace.handlers) {
+  if (!trace || !(trace.handlers.length || trace.before?.length)) return
+  if (trace.before?.length) { const p = document.createElement('p'); p.className = 'from'; p.textContent = 'Where its data comes from:'; target.appendChild(p) }
+  const all = [...trace.handlers, ...(trace.before ?? [])]
+  for (const h of all) {
     const title = document.createElement('h3'); title.textContent = `${h.event}:`; target.appendChild(title)
     const list = document.createElement('ol')
     for (const s of h.steps) {
@@ -689,7 +708,7 @@ export function renderTrace(target: HTMLElement, trace: TraceLike | null, filesI
     target.appendChild(list)
   }
   // The small print: which function runs where, for when you want to open the code.
-  const where = trace.handlers.flatMap((h) => h.steps).filter((s) => s.fn && s.file && s.line)
+  const where = all.flatMap((h) => h.steps).filter((s) => s.fn && s.file && s.line)
   if (where.length) {
     const p = document.createElement('p')
     p.textContent = `Code behind it: ${[...new Set(where.map((s) => `${s.fn} (${shortFile(s.file!)}, line ${s.line})`))].join(', ')}.`

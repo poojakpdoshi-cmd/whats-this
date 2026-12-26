@@ -232,6 +232,14 @@ export class History {
   /** Saved text of one side of an edit, for showing what changed. */
   read(hash: string | null): string { try { return hash ? fs.readFileSync(this.blob(hash), 'utf8') : '' } catch { return '' } }
 
+  /** Is this one of the files Undo can put back? */
+  knows(file: string): boolean { this.scan(); return !this.tooBig && Object.hasOwn(this.state.files, file) }
+
+  /** The last edit, whole. */
+  lastChanges(): { file: string; before: string; after: string }[] {
+    return (this.state.edits.at(-1)?.files ?? []).map((f) => ({ file: f.file, before: this.read(f.before), after: this.read(f.after) }))
+  }
+
   /** Per file, how it was at the mark and how it is now. */
   changesSince(mark: number): { file: string; before: string; after: string }[] {
     const net = new Map<string, EditFile>()
@@ -254,6 +262,16 @@ function info(e: Edit): EditInfo {
     id: e.id, at: e.last, rev: createHash('sha1').update(JSON.stringify([e.id, e.files])).digest('hex').slice(0, 12),
     files: e.files.map((f) => ({ file: f.file, change: f.before === null ? 'added' : f.after === null ? 'removed' : 'changed' })),
   }
+}
+
+/** The last edit as the running dev server saved it. Only reads, so it is safe from another program. */
+export function readLastEdit(root: string): { file: string; before: string; after: string }[] | null {
+  const dir = path.join(root, 'node_modules', '.cache', 'whats-this', 'history')
+  const blob = (hash: string | null) => { try { return hash && /^[0-9a-f]{40}$/.test(hash) ? fs.readFileSync(path.join(dir, hash), 'utf8') : '' } catch { return '' } }
+  try {
+    const { edits } = JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')) as State
+    return (edits.at(-1)?.files ?? []).map((f) => ({ file: f.file, before: blob(f.before), after: blob(f.after) }))
+  } catch { return null }
 }
 
 const running = new Map<string, History>()

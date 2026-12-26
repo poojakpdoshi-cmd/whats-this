@@ -37,6 +37,8 @@ export interface TraceResult {
   files: string[]
   /** For forms: whether a button in it turns itself off while the form is being sent. */
   guarded?: boolean
+  /** Where what it shows comes from: work done before or as this part appears, not when you use it. */
+  before?: HandlerTrace[]
   /** An error on the server shows Next.js's error screen, not silence. */
   errorScreen?: boolean
 }
@@ -51,7 +53,7 @@ const EVENTS: Record<string, string> = {
 }
 
 
-interface FileInfo {
+export interface FileInfo {
   rel: string
   abs: string
   sf: ts.SourceFile
@@ -60,7 +62,7 @@ interface FileInfo {
 const MAX_FILE_BYTES = 1_000_000
 const cache = new Map<string, { mtimeMs: number; info: FileInfo }>()
 
-function readSource(root: string, abs: string): FileInfo | null {
+export function readSource(root: string, abs: string): FileInfo | null {
   try {
     const stat = fs.statSync(abs)
     // Very large files are usually generated or bundled code, not something to explain.
@@ -104,7 +106,7 @@ export function resolveModule(root: string, fromAbs: string, spec: string): stri
   return null
 }
 
-const lineOf = (sf: ts.SourceFile, node: ts.Node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+export const lineOf = (sf: ts.SourceFile, node: ts.Node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
 
 type FnNode = ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration
 
@@ -117,7 +119,7 @@ interface HookRef {
   arg?: string
 }
 
-interface Scope {
+export interface Scope {
   functions: Map<string, FnNode[]>
   imports: Map<string, { spec: string; name: string }>
   setters: Map<string, string>
@@ -153,7 +155,7 @@ function isServerAction(fn: ts.Node): boolean {
   return startsWithDirective(fn.getSourceFile().statements, 'use server') || (!!body && ts.isBlock(body) && startsWithDirective(body.statements, 'use server'))
 }
 
-function scan(sf: ts.SourceFile): Scope {
+export function scan(sf: ts.SourceFile): Scope {
   const scope: Scope = { functions: new Map(), imports: new Map(), setters: new Map(), numbers: new Set(), aliases: new Map(), params: new Set(), hooks: new Map(), hookObjects: new Map() }
   const addFn = (name: string, fn: FnNode) => scope.functions.set(name, [...(scope.functions.get(name) ?? []), fn])
   const visit = (node: ts.Node) => {
@@ -233,7 +235,7 @@ function nearestFn(scope: Scope, name: string, at: number): FnNode | null {
   return candidates.sort((a, b) => b.pos - a.pos)[0] ?? scope.functions.get(name)?.[0] ?? null
 }
 
-function stringArg(sf: ts.SourceFile, node?: ts.Expression): string {
+export function stringArg(sf: ts.SourceFile, node?: ts.Expression): string {
   if (!node) return 'an address'
   if (ts.isStringLiteralLike(node)) return node.text
   if (ts.isTemplateExpression(node)) return node.getText(sf).slice(1, -1).replace(/\$\{[^}]*\}/g, '…')
@@ -736,10 +738,85 @@ function traceOne(root: string, loc: string): TraceResult | null {
       up = up.parent
     }
   }
-  const result: TraceResult = { file: file.rel, line: parsed.line, handlers, files: [...ctx.files] }
+  const before = !handlers.length && showsData(el) ? dataSteps(ctx, file, scope, el) : []
+  const result: TraceResult = { file: file.rel, line: parsed.line, handlers, files: [...ctx.files], ...(before.length ? { before } : {}) }
   if (viaAction || handlers.some((h) => h.steps.some((s) => s.server)) && /\bstartTransition\(/.test(file.sf.text)) result.errorScreen = true
   if (tag === 'form' && el.parent && ts.isJsxElement(el.parent)) result.guarded = hasBusyButton(ctx, file, scope, el.parent)
   return result
+}
+
+/** Does it show anything worked out by code, or only fixed words? */
+function showsData(el: ts.JsxOpeningElement | ts.JsxSelfClosingElement): boolean {
+  let found = false
+  const visit = (n: ts.Node) => { if (found) return; if (ts.isJsxExpression(n) && n.expression && !ts.isStringLiteralLike(n.expression)) { found = true; return } ts.forEachChild(n, visit) }
+  if (ts.isJsxOpeningElement(el)) el.parent.children.forEach(visit)
+  el.attributes.properties.forEach((a) => { if (ts.isJsxAttribute(a) && !/^(className|style|key|ref)$/.test(a.name.getText())) visit(a) })
+  return found
+}
+
+const isAsync = (fn: ts.Node) => !!(fn as any).modifiers?.some((m: ts.Node) => m.kind === ts.SyntaxKind.AsyncKeyword)
+const DATA = new Set(['network', 'database', 'storage', 'navigate'])
+
+/** Steps that only fetch or read, with the functions they go through. Screen updates are left out. */
+const dataOnly = (steps: TraceStep[]) => (steps.some((s) => DATA.has(s.kind)) ? steps.filter((s) => DATA.has(s.kind) || s.kind === 'call') : [])
+
+/** getServerSideProps, getStaticProps, async server parts and useEffect: how this part gets its data. */
+function dataSteps(ctx: Ctx, file: FileInfo, scope: Scope, el: ts.Node): HandlerTrace[] {
+  const out: HandlerTrace[] = []
+  const inPages = /^(src\/)?pages\/(?!api\/)/.test(file.rel)
+  if (inPages) {
+    for (const name of ['getServerSideProps', 'getStaticProps', 'getInitialProps']) {
+      const fn = scope.functions.get(name)?.[0]
+      if (!fn) continue
+      const steps = stepsOfFunction(ctx, file, scope, fn, 0, true)
+      let again = ''
+      const visit = (n: ts.Node) => {
+        if (ts.isPropertyAssignment(n)) {
+          const key = n.name.getText(file.sf)
+          if (key === 'redirect' && ts.isObjectLiteralExpression(n.initializer)) {
+            const to = n.initializer.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText(file.sf) === 'destination')
+            steps.push({ kind: 'navigate', depth: 0, server: true, text: `In some cases your server sends people to another page instead: ${stringArg(file.sf, to?.initializer)}` })
+          }
+          if (key === 'notFound' && n.initializer.kind === ts.SyntaxKind.TrueKeyword) steps.push({ kind: 'navigate', depth: 0, server: true, text: 'In some cases your server shows the "page not found" screen instead.' })
+          if (key === 'revalidate') again = ts.isNumericLiteral(n.initializer) ? `, and again after ${n.initializer.text} seconds` : ', and again now and then'
+        }
+        ts.forEachChild(n, visit)
+      }
+      visit(fn)
+      const event = name === 'getStaticProps' ? `When you build your app${again}` : 'Every time someone opens this page'
+      const ready: TraceStep = { kind: 'run', depth: 0, server: true, fn: name, file: file.rel, line: lineOf(file.sf, fn), text: `Your server gets the page ready first, with "${name}".` }
+      out.push({ event, steps: [ready, ...steps].slice(0, 8) })
+    }
+  }
+  // The component it sits in.
+  let owner: ts.Node | undefined = el
+  let component: ts.Node | null = null
+  while (owner) { if (ts.isFunctionLike(owner)) component = owner; owner = owner.parent }
+  if (!component) return out
+  if (isAsync(component)) {
+    const steps = dataOnly(stepsOfFunction(ctx, file, scope, component, 0, true))
+    if (steps.length) out.push({ event: 'Every time your server draws this part', steps: steps.slice(0, 8) })
+  }
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n) && /^(React\.)?use(Layout)?Effect$/.test(n.expression.getText(file.sf)) && n.arguments[0]) {
+      const steps = dataOnly(stepsOfFunction(ctx, file, scope, n.arguments[0], 0))
+      const deps = n.arguments[1]
+      const on = deps && ts.isArrayLiteralExpression(deps) ? deps.elements.map((e) => e.getText(file.sf)) : null
+      const event = !on ? 'Every time this part is drawn again' : on.length ? `When this part appears, and when "${on.slice(0, 2).join('" or "')}" changes` : 'When this part first appears'
+      if (steps.length) out.push({ event, steps: steps.slice(0, 8) })
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(component)
+  return out
+}
+
+/** Every server call, database table and stored value in a whole file, for the app map. */
+export function fileSteps(root: string, rel: string, server = false): TraceStep[] {
+  const abs = safeProjectPath(root, rel)
+  const file = abs ? readSource(root, abs) : null
+  if (!file) return []
+  return stepsOfFunction({ root, files: new Set(), seen: new Set() }, file, scan(file.sf), file.sf, 0, server || startsWithDirective(file.sf.statements, 'use server'))
 }
 
 /** <form><SubmitButton/></form>, where SubmitButton uses useFormStatus() to turn itself off while saving. */

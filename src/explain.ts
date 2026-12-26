@@ -257,6 +257,8 @@ export function parseModelReply(text: string): Omit<Explanation, 'by' | 'sentFil
   }
 }
 
+const LANGUAGE: Record<string, string> = { hi: 'Hindi, in Devanagari letters, in simple everyday words. Keep technical names in English', hinglish: 'Hinglish: everyday Hindi written in English letters, the way Indian friends text. Keep technical words in English' }
+
 async function callModel(cfg: Resolved, prompt: string): Promise<string> {
   const signal = AbortSignal.timeout(cfg.mode === 'local' ? 90_000 : 30_000)
   if (cfg.provider === 'ollama') {
@@ -286,12 +288,12 @@ async function callModel(cfg: Resolved, prompt: string): Promise<string> {
   return ((await res.json()) as any).choices?.[0]?.message?.content ?? ''
 }
 
-export async function explain(root: string, cfg: Resolved, facts: ElementFacts, trace: TraceResult | null, live: string[] = []): Promise<Explanation> {
+export async function explain(root: string, cfg: Resolved, facts: ElementFacts, trace: TraceResult | null, live: string[] = [], lang = ''): Promise<Explanation> {
   const base = factsOnly(facts, trace, root, live)
   if (cfg.mode === 'none' || !trace) return base
   const { files, code } = gatherCode(root, trace)
   try {
-    const reply = parseModelReply(await callModel(cfg, buildPrompt(facts, trace, code, live, base.couldBreak)))
+    const reply = parseModelReply(await callModel(cfg, buildPrompt(facts, trace, code, live, base.couldBreak) + (Object.hasOwn(LANGUAGE, lang) ? `\n\nWrite every value in ${LANGUAGE[lang]}. Keep the JSON keys in English.` : '')))
     if (!reply) return { ...base, note: "The AI's answer couldn't be read, so this card shows what WhatsThis found by itself." }
     return { ...reply, couldBreak: reply.couldBreak.length ? reply.couldBreak : base.couldBreak, by: cfg.label, sentFiles: cfg.sendsCode ? files : [], files: base.files }
   } catch (err) {

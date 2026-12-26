@@ -36,7 +36,7 @@ describe('MCP server over stdio (as Claude Code or Cursor would start it)', () =
     await client.connect(transport)
     try {
       const tools = (await client.listTools()).tools.map((t) => t.name).sort()
-      expect(tools).toEqual(['whatsthis_break_check', 'whatsthis_explain', 'whatsthis_last_click', 'whatsthis_problem', 'whatsthis_recent_clicks'])
+      expect(tools).toEqual(['whatsthis_app_map', 'whatsthis_break_check', 'whatsthis_error', 'whatsthis_explain', 'whatsthis_last_click', 'whatsthis_last_edit', 'whatsthis_launch_check', 'whatsthis_page_checks', 'whatsthis_problem', 'whatsthis_recent_clicks', 'whatsthis_where_is'])
 
       expect(textOf(await client.callTool({ name: 'whatsthis_last_click', arguments: {} }))).toMatch(/^Nothing has been clicked yet/)
 
@@ -61,6 +61,14 @@ describe('MCP server over stdio (as Claude Code or Cursor would start it)', () =
       const any = textOf(await client.callTool({ name: 'whatsthis_explain', arguments: { loc: 'src/App.tsx:32:9' } }))
       expect(any).toContain('No event handlers on it: it only shows things.')
       expect(textOf(await client.callTool({ name: 'whatsthis_explain', arguments: { loc: '../../etc/passwd:1:1' } }))).toMatch(/could not read/)
+
+      const ask = async (name: string, args = {}) => textOf(await client.callTool({ name, arguments: args }))
+      expect(await ask('whatsthis_app_map')).toContain('- POST /api/orders (`src/api/orders.ts`)')
+      expect(await ask('whatsthis_where_is', { words: 'pay button' })).toContain('src/App.tsx, line 20')
+      expect(await ask('whatsthis_launch_check')).toContain('A button can be pressed twice while it works')
+      expect(await ask('whatsthis_error')).toMatch(/^No error has been explained yet/)
+      expect(await ask('whatsthis_page_checks')).toMatch(/^None of these checks has been run yet/)
+      expect(await ask('whatsthis_last_edit')).toMatch(/edit/)
     } finally {
       await client.close()
       fs.rmSync(clicksFile(example), { force: true })
@@ -71,5 +79,18 @@ describe('MCP server over stdio (as Claude Code or Cursor would start it)', () =
 describe('CLI', () => {
   it('prints help', () => {
     expect(execSync(`node ${repo}/dist/cli.js --help`).toString()).toContain('npx whats-this init')
+  })
+  const run = (args: string) => { try { return { code: 0, out: execSync(`node ${repo}/dist/cli.js ${args}`, { cwd: example }).toString() } } catch (e: any) { return { code: e.status, out: e.stdout.toString() } } }
+  it('has the launch check, the map, the search and the last edit', () => {
+    expect(run('check')).toMatchObject({ code: 0 })
+    fs.writeFileSync(`${example}/index.html`, '<title>Shop</title>')
+    expect(run('check --strict').code).toBe(1) // no viewport line
+    expect(run('map').out).toContain('# Map of wt-mcp-')
+    expect(run('where pay button').out).toContain('src/App.tsx, line 20')
+    expect(run('where zebra').code).toBe(1)
+    expect(run('changes').code).toBe(0)
+    const refused = run('map --out=src/App.tsx')
+    expect(refused.code).toBe(1)
+    expect(fs.readFileSync(`${example}/src/App.tsx`, 'utf8')).toContain('PayButton')
   })
 })

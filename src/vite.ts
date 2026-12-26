@@ -2,6 +2,7 @@ import { loadEnv, type Plugin } from 'vite'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tagJsx, DEFAULT_ATTRIBUTE } from './tag.js'
+import { EARLY_SCRIPT } from './crashwatch.js'
 import type { ExplainOptions } from './explain.js'
 import { createHandlers } from './server.js'
 
@@ -68,11 +69,22 @@ export default function whatsThis(options: WhatsThisOptions = {}): Plugin {
     load(id) {
       if (id !== RESOLVED_OVERLAY_ID) return
       const settings = JSON.stringify({ root, attribute, hint: options.hint !== false, traceUrl: TRACE_PATH, configUrl: CONFIG_PATH, explainUrl: EXPLAIN_PATH, clickUrl: CLICK_PATH, tourUrl: TOUR_PATH, toolsUrl: BASE_PATH, checkAllow: options.checkAllow })
-      return `import { mountOverlay } from ${JSON.stringify('/@fs/' + overlayModulePath().replace(/^\//, ''))}\nif (!window.__whatsthisCopy) mountOverlay(${settings})\n`
+      return `import { mountOverlay } from ${JSON.stringify('/@fs/' + overlayModulePath().replace(/^\//, ''))}
+if (!window.__whatsthisCopy) {
+  const overlay = mountOverlay(${settings})
+  if (import.meta.hot) {
+    import.meta.hot.on('vite:error', ({ err }) => overlay.problem(err.message, [{ fn: '', file: err.loc?.file ?? err.id ?? '', line: err.loc?.line ?? 0, column: 0, exact: !!err.loc?.line }]))
+    import.meta.hot.on('vite:beforeUpdate', () => overlay.clearProblems())
+  }
+}
+`
     },
     transformIndexHtml() {
       if (options.overlay === false) return
-      return [{ tag: 'script', attrs: { type: 'module', src: OVERLAY_ID }, injectTo: 'body' }]
+      return [
+        { tag: 'script', children: EARLY_SCRIPT, injectTo: 'head-prepend' },
+        { tag: 'script', attrs: { type: 'module', src: OVERLAY_ID }, injectTo: 'body' },
+      ]
     },
     transform(code, id) {
       const result = tagJsx(code, id, { root, attribute, components: options.components })

@@ -8,6 +8,9 @@ export interface RememberedPage { snapshot: PageSnapshot; mark: number }
 export interface CheckNote { path: string; findings: { level: string; what: string; lines: string[]; loc?: string }[]; edit: string; at: string }
 export interface ProblemNote { problem: string; live: string[]; edit: string; loc: string; form?: string; facts: ElementFacts; at: string }
 
+export interface ErrorNote { message: string; frames: { fn: string; file: string; line: number; column: number; exact?: boolean }[]; path: string; at: string }
+export type PageCheckNote = Partial<Record<'phone' | 'access' | 'whatif', { path: string; findings: { what: string; lines: string[]; loc?: string }[]; at: string }>>
+
 const KEEP_PAGES = 20
 const fileFor = (root: string, name: string) => path.join(root, 'node_modules', '.cache', 'whats-this', `${name}.json`)
 

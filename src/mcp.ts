@@ -10,7 +10,13 @@ import { z } from 'zod'
 import { readClicks, type StoredClick } from './clicks.js'
 import { traceElement } from './trace.js'
 import { fixContext } from './context.js'
-import { readNote, type CheckNote, type ProblemNote } from './notes.js'
+import { launchCheck, launchText } from './audit.js'
+import { appMap, mapMarkdown } from './map.js'
+import { hitsText, whereIs } from './search.js'
+import { changesText, describeEdit } from './changes.js'
+import { readLastEdit } from './history.js'
+import { explainCrash } from './crash.js'
+import { readNote, type CheckNote, type ErrorNote, type PageCheckNote, type ProblemNote } from './notes.js'
 import { gatherCode, riskChecks, type ElementFacts } from './explain.js'
 
 const GUIDE = 'Explain it to the person in plain, friendly words for a beginner who built the app with AI help: what it is for, what happens step by step, where the data goes, and what could break with a simple fix. Base the answer on the facts and code below.'
@@ -30,6 +36,7 @@ export function describeForAgent(root: string, loc: string, facts?: ElementFacts
       for (const s of h.steps) lines.push(`${'  '.repeat(s.depth + 1)}- ${s.text}${s.file ? ` [${s.file}:${s.line}]` : ''}`)
     }
   } else lines.push('No event handlers on it: it only shows things.')
+  for (const h of trace.before ?? []) lines.push(`Where its data comes from. ${h.event}:`, ...h.steps.map((s) => `${'  '.repeat(s.depth + 1)}- ${s.text}${s.file ? ` [${s.file}:${s.line}]` : ''}`))
   if (live.length) lines.push('What really happened when it was run:', ...live.map((l) => `  ${l}`))
   const risks = riskChecks(root, trace)
   if (risks.length) lines.push('Risks WhatsThis spotted:', ...risks.map((r) => `  - ${r}`))
@@ -90,6 +97,58 @@ export function createMcpServer(root: string): McpServer {
     if (!found.length) return text(`Everything on ${c.path} still works as before (checked at ${c.at}).`)
     const words: Record<string, string> = { broke: 'STOPPED WORKING', changed: 'CHANGED' }
     return text([`Checked ${c.path} at ${c.at}.`, ...found.map((f) => `${words[f.level] ?? f.level}: ${f.what}${f.loc ? ` [${f.loc}]` : ''}\n${f.lines.map((l) => `  - ${l}`).join('\n')}`), ...(c.edit ? ['The edit:', c.edit] : [])].join('\n'))
+  })
+
+  server.registerTool('whatsthis_error', {
+    title: 'Why did it crash?',
+    description: 'The last error the running app had, in plain words, with the file, the line and only the code around it. Use this first when the person says "it crashed", "white screen" or "there is an error".',
+    inputSchema: {},
+  }, async () => {
+    const e = readNote<ErrorNote>(root, 'error')
+    if (!e) return text('No error has been explained yet. Ask the person to press the WhatsThis button when it says that something went wrong.')
+    const c = explainCrash(root, e.message, e.frames)
+    return text(`Seen on ${e.path} at ${e.at}.\n\n${c.prompt}`)
+  })
+
+  server.registerTool('whatsthis_last_edit', {
+    title: 'What did the last edit change?',
+    description: 'The last edit to the code in plain words, file by file, with things worth a second look (a removed button, a lost server call, a renamed field that other files still use). Use it after you changed code, to check yourself and to tell the person what changed.',
+    inputSchema: {},
+  }, async () => {
+    const edit = readLastEdit(root)
+    return text(edit?.length ? changesText(describeEdit(root, edit)) : 'No edit has been noticed yet. WhatsThis notices edits while the app runs (npm run dev) and its page has been opened once.')
+  })
+
+  server.registerTool('whatsthis_launch_check', {
+    title: 'Is it ready to launch?',
+    description: 'What to fix before other people use this app, read from the code: keys in the code, links to pages that do not exist, buttons that do nothing, addresses that only work on this computer, filler text, missing error messages. Use it when they ask "is it ready", "can I publish it" or "what is missing".',
+    inputSchema: {},
+  }, async () => text(launchText(launchCheck(root))))
+
+  server.registerTool('whatsthis_app_map', {
+    title: 'Map of the app',
+    description: 'Every page with its file, its parts, its server calls and its data, plus files used on several pages. Much smaller than reading the project. Use it to get to know the app before a bigger change.',
+    inputSchema: {},
+  }, async () => text(mapMarkdown(appMap(root))))
+
+  server.registerTool('whatsthis_where_is', {
+    title: 'Where is it in the code?',
+    description: 'Finds the part of the page and the code behind ordinary words, like "pay button" or "menu at the top". Returns files, lines and what each part does. Use it before searching the files yourself.',
+    inputSchema: { words: z.string().describe('What the person calls it, like "the pay button"') },
+  }, async ({ words }) => text(hitsText(whereIs(root, words))))
+
+  server.registerTool('whatsthis_page_checks', {
+    title: 'Phone, easy-to-use and "what if" checks',
+    description: 'What the person\'s last checks in the browser found: does the page fit a phone, can everyone use it, and what happens when the server fails, is slow, sends nothing or says they are logged out. Use it when they ask you to fix those.',
+    inputSchema: {},
+  }, async () => {
+    const all = readNote<PageCheckNote>(root, 'pagechecks') ?? {}
+    const names = { phone: 'Does it fit a phone?', access: 'Can everyone use it?', whatif: 'What if the server fails?' }
+    const out = (Object.keys(names) as (keyof typeof names)[]).filter((k) => all[k]).map((k) => {
+      const c = all[k]!
+      return `${names[k]} Checked ${c.path} at ${c.at}.\n${c.findings.length ? c.findings.map((f) => `- ${f.what}${f.loc ? ` [${f.loc}]` : ''}: ${f.lines.join(' ')}`).join('\n') : 'Nothing found.'}`
+    })
+    return text(out.length ? out.join('\n\n') : 'None of these checks has been run yet. Ask the person to press the WhatsThis button in the corner of their app and pick one under "More checks".')
   })
 
   return server

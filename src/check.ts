@@ -35,7 +35,14 @@ export interface CheckOptions {
   /** Longest wait for a page or a press to settle, in ms. */
   maxWaitMs?: number
   signal?: AbortSignal
+  /** Draw the hidden copy at this size instead, like a phone. */
+  size?: { width: number; height: number }
+  /** "What if": how the server behaves in the copy, from the start or only once a part is pressed. */
+  pretend?: { how: Trouble; from: 'load' | 'press' }
 }
+
+export type Trouble = 'fail' | 'slow' | 'empty' | 'loggedout'
+export const SLOW_MS = 4000
 
 /** Set inside the hidden copy, so WhatsThis doesn't start itself in there. */
 export const COPY_FLAG = '__whatsthisCopy'
@@ -102,7 +109,17 @@ function throwawayStorage(real: Storage, onWrite: (key: string) => unknown): Sto
   }) as unknown as Storage
 }
 
-interface Log { pressed: boolean; calls: CheckCall[]; goes: string[]; other: string[]; errors: string[]; pending: number; left: boolean }
+export interface Log { asked: number; pressed: boolean; calls: CheckCall[]; goes: string[]; other: string[]; errors: string[]; pending: number; left: boolean }
+
+/** The same kind of answer with nothing in it: every list is empty. */
+export function emptied(text: string): string {
+  let data: unknown
+  try { data = JSON.parse(text) } catch { return text }
+  if (Array.isArray(data)) return '[]'
+  if (!data || typeof data !== 'object') return 'null'
+  const lists = Object.entries(data).filter(([, v]) => Array.isArray(v))
+  return lists.length ? JSON.stringify({ ...data, ...Object.fromEntries(lists.map(([k]) => [k, []])) }) : '{}'
+}
 
 /** Makes the hidden copy harmless. Runs before any of your app's code does. */
 function guard(win: any, log: Log, options: CheckOptions): void {
@@ -124,6 +141,12 @@ function guard(win: any, log: Log, options: CheckOptions): void {
     try { sent = typeof body === 'string' ? JSON.parse(body) : undefined } catch { /* not JSON */ }
     return JSON.stringify(Array.isArray(sent) ? sent : { ...(sent && typeof sent === 'object' ? sent : {}), id: sent?.id ?? 1, ok: true, success: true })
   }
+  /** The server trouble to act out for this call, if any. Next.js fetching its own pages is left alone. */
+  const trouble = (url: string): Trouble | null => {
+    if (!/[?&]_rsc=/.test(url)) log.asked++
+    return options.pretend && !/[?&]_rsc=/.test(url) && (options.pretend.from === 'load' || log.pressed) ? options.pretend.how : null
+  }
+  const TROUBLE = { fail: [500, '{"error":"Internal Server Error"}'], loggedout: [401, '{"error":"Unauthorized"}'] } as const
   const realFetch = win.fetch.bind(win)
   define(win, 'fetch', async (input: any, init?: any) => {
     const request = typeof input === 'object' && input && 'url' in input ? input : null
@@ -133,8 +156,16 @@ function guard(win: any, log: Log, options: CheckOptions): void {
     const body = init?.body ?? (request && method !== 'GET' && method !== 'HEAD' ? await request.clone().text().catch(() => '') : undefined)
     const reads = onlyReads(method, new URL(url, win.document.baseURI).href, body, options.allow)
     const call = start(method, url, !reads, body)
+    const bad = trouble(url)
     log.pending++
     try {
+      if (bad === 'slow') await new Promise((r) => setTimeout(r, SLOW_MS))
+      if (bad === 'fail' || bad === 'loggedout') {
+        await new Promise((r) => setTimeout(r, 60))
+        call.status = TROUBLE[bad][0]
+        return new win.Response(TROUBLE[bad][1], { status: TROUBLE[bad][0], headers: { 'content-type': 'application/json' } })
+      }
+      if (bad === 'empty') return new win.Response(reads ? emptied(await (await realFetch(input, init)).text()) : '{}', { status: 200, headers: { 'content-type': 'application/json' } })
       if (reads) {
         const res = await realFetch(input, init)
         call.status = res.status
@@ -158,14 +189,19 @@ function guard(win: any, log: Log, options: CheckOptions): void {
     const call = start(method, url, !reads, body)
     log.pending++
     this.addEventListener('loadend', () => { log.pending--; if (reads) call.status = this.status || null })
-    if (reads) return send.call(this, body)
-    const text = answer(body)
-    setTimeout(() => {
-      for (const [k, v] of Object.entries({ readyState: 4, status: 200, statusText: 'OK', responseText: text, response: this.responseType === 'json' ? JSON.parse(text) : text, responseURL: url })) define(this, k, v)
+    const bad = trouble(url)
+    const wrong = bad === 'fail' || bad === 'loggedout'
+    if (reads && !wrong && bad !== 'empty') return bad === 'slow' ? void setTimeout(() => send.call(this, body), SLOW_MS) : send.call(this, body)
+    const status = wrong ? TROUBLE[bad][0] : 200
+    const reply = (text: string) => {
+      for (const [k, v] of Object.entries({ readyState: 4, status, statusText: wrong ? 'Error' : 'OK', responseText: text, response: this.responseType === 'json' ? JSON.parse(text || 'null') : text, responseURL: url })) define(this, k, v)
       this.getAllResponseHeaders = () => 'content-type: application/json\r\n'
       this.getResponseHeader = (n: string) => (n.toLowerCase() === 'content-type' ? 'application/json' : null)
       for (const type of ['readystatechange', 'load', 'loadend']) this.dispatchEvent(new win.ProgressEvent(type))
-    }, 60)
+    }
+    if (reads && bad === 'empty') return void realFetch(url).then((r: Response) => r.text()).catch(() => '').then((t: string) => reply(emptied(t)))
+    const text = wrong ? TROUBLE[bad][1] : bad === 'empty' ? '{}' : answer(body)
+    setTimeout(() => reply(text), bad === 'slow' ? SLOW_MS : 60)
   }
   win.navigator.sendBeacon = (url: string, body: unknown) => { start('POST', String(url), true, body); return true }
   if (win.WebSocket) {
@@ -241,17 +277,17 @@ function guard(win: any, log: Log, options: CheckOptions): void {
   win.addEventListener('unhandledrejection', (e: any) => err(e.reason?.message ?? e.reason ?? 'A promise failed'))
 }
 
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+export const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** What a person could read on the page, line by line. */
-function linesOf(doc: Document): string[] {
+export function linesOf(doc: Document): string[] {
   const text = doc.body?.innerText ?? ''
   return [...new Set(text.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).map((l) => (l.length > 80 ? l.slice(0, 77) + '...' : l)))]
 }
 
-interface Copy { win: any; doc: Document; log: Log; settle(minMs: number): Promise<void>; remove(): void }
+export interface Copy { frame: HTMLIFrameElement; win: any; doc: Document; log: Log; settle(minMs: number): Promise<void>; remove(): void }
 
-async function openCopy(options: CheckOptions): Promise<Copy> {
+export async function openCopy(options: CheckOptions): Promise<Copy> {
   // Asked for anew each time: Next.js ties each page it hands out to one visit.
   const html = await pageHtml()
   const frame = document.createElement('iframe')
@@ -260,7 +296,7 @@ async function openCopy(options: CheckOptions): Promise<Copy> {
   frame.setAttribute('data-whats-this', 'copy')
   frame.tabIndex = -1
   // Drawn at full size, or text and layout would differ, but never seen and never in the way.
-  frame.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0;opacity:0;pointer-events:none;z-index:-2147483647'
+  frame.style.cssText = 'position:fixed;inset:0;' + (options.size ? `width:${options.size.width}px;height:${options.size.height}px;` : 'width:100vw;height:100vh;') + 'border:0;opacity:0;pointer-events:none;z-index:-2147483647'
   // Start from a real empty page: browsers don't let anyone stop "leaving" the one a frame is born with.
   frame.src = options.blankUrl
   const loaded = new Promise((r) => frame.addEventListener('load', r, { once: true }))
@@ -269,7 +305,7 @@ async function openCopy(options: CheckOptions): Promise<Copy> {
   if (!inTime) { frame.remove(); throw new Error('The hidden copy did not open') }
   const win = frame.contentWindow as any
   const doc = win.document as Document
-  const log: Log = { pressed: false, calls: [], goes: [], other: [], errors: [], pending: 0, left: false }
+  const log: Log = { asked: 0, pressed: false, calls: [], goes: [], other: [], errors: [], pending: 0, left: false }
   // Writing into an empty page keeps its window, so the guard is in place before your app starts.
   // The page also gets this page's address, so your app opens on the same screen.
   doc.open()
@@ -282,7 +318,7 @@ async function openCopy(options: CheckOptions): Promise<Copy> {
   observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true })
   const maxWait = options.maxWaitMs ?? 8000
   return {
-    win, doc, log,
+    frame, win, doc, log,
     async settle(minMs) {
       const t0 = performance.now()
       for (;;) {
@@ -298,7 +334,7 @@ async function openCopy(options: CheckOptions): Promise<Copy> {
 }
 
 /** Waits until your app has drawn itself and stopped changing. */
-async function ready(copy: Copy, options: CheckOptions): Promise<PartLike[]> {
+export async function ready(copy: Copy, options: CheckOptions): Promise<PartLike[]> {
   const t0 = performance.now()
   const max = options.maxWaitMs ?? 8000
   await copy.settle(150)
@@ -332,7 +368,7 @@ function fill(win: any, el: any): void {
   el.dispatchEvent(new win.Event('change', { bubbles: true }))
 }
 
-async function use(win: any, el: any): Promise<void> {
+export async function use(win: any, el: any): Promise<void> {
   const tag = el.tagName.toLowerCase()
   if (tag === 'input' || tag === 'textarea' || tag === 'select') {
     if (['submit', 'button', 'image', 'reset'].includes(el.type)) { await fillForm(win, el.form); return el.click() }
@@ -356,10 +392,10 @@ async function fillForm(win: any, form: any): Promise<void> {
   await wait(30)
 }
 
-const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`
+export const at = (l: { file: string; line: number; column: number }) => `${l.file}:${l.line}:${l.column}`
 const looks = (p: PartLike) => [p.location.file, p.kind, p.label, p.components.at(-1)].join('|')
 
-function describe(parts: PartLike[]): (PartLike & { nth: number })[] {
+export function describe(parts: PartLike[]): (PartLike & { nth: number })[] {
   const seen = new Map<string, number>()
   return parts.map((p) => { const n = seen.get(looks(p)) ?? 0; seen.set(looks(p), n + 1); return { ...p, nth: n } })
 }

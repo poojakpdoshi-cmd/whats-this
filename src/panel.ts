@@ -3,6 +3,9 @@
  * broke, take the edit back. Also the "Something's wrong with this" box on the card.
  */
 import { checkPage, type CheckOptions, type PartLike } from './check.js'
+import { makeTools, TOOLS_CSS } from './tools.js'
+import { watchCrashes, type SentFrame } from './crashwatch.js'
+import { getLang, LANGS, setLang } from './i18n.js'
 import { comparePages, steady, headline, placeOf, nameOf, type Finding, type PageSnapshot } from './compare.js'
 
 export interface PanelDeps {
@@ -14,6 +17,10 @@ export interface PanelDeps {
   copy: (text: string) => Promise<boolean>
   show: (loc: string) => void
   unshow: () => void
+  inspect: (el: Element) => PartLike | null
+  attribute: string
+  /** Opens the card of a part that is on this page. */
+  openPart: (loc: string) => boolean
 }
 
 export interface Panel {
@@ -21,6 +28,12 @@ export interface Panel {
   close(): void
   /** Adds "Something's wrong with this" to the card of one part. */
   wrongInto(target: HTMLElement, info: PartLike, live: () => string[]): void
+  /** Adds "What if the server fails?" and "Change the words or the look" to the card of one part. */
+  whatIfInto(target: HTMLElement, loc: string): void
+  changeInto(target: HTMLElement, info: PartLike): void
+  /** A problem the dev server told us about, like a typo that stops your code from loading. */
+  problem(message: string, frames: SentFrame[]): void
+  clearProblems(): void
   destroy(): void
 }
 
@@ -57,7 +70,7 @@ export const PANEL_CSS = `
   .wrong textarea { background: #0d1117; color: #e6edf3; border-color: #30363d; }
   .found .broke .state { color: #ff7b72; } .found .changed .state { color: #e3b341; }
 }
-`
+` + TOOLS_CSS
 
 const STATE = { broke: 'Stopped working', changed: 'Changed', new: 'New' }
 
@@ -118,7 +131,9 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
   let atHome = true
   const open = () => box.style.display === 'block'
 
+  const crashes = watchCrashes(() => { if (!busy) label() })
   const label = () => {
+    if (crashes.list.some((p) => p.crash)) { launch.className = 'launch crash'; launch.textContent = 'Something went wrong. See why?'; return }
     const news = !!status?.remembered && status.edits.length > 0 && status.edits[0].rev !== checkedRev
     launch.className = news ? 'launch alert' : 'launch'
     launch.textContent = news ? 'Code changed. See what broke?' : 'WhatsThis'
@@ -211,6 +226,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
     const last = status?.edits[0]
     if (status?.undo && last) {
       out.push(button('Undo the last edit', first ? 'run' : 'plainbtn', () => void move({ rev: last.rev }, 'Took the last edit back')))
+      out.push(button('What changed?', 'plainbtn', () => void tools.changes()))
       out.push(el('p', 'muted', `Last edit: ${filesOf(last)}, ${ago(last.at)}.${status.edits.length > 1 ? ` ${status.edits.length} edits since it was remembered.` : ''}`))
     } else if (status?.canRedo) {
       const back = status.canRedo
@@ -236,8 +252,8 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
       body.append(...undoRow())
     }
     if (skipped) body.append(el('p', 'muted', `This page has ${skipped} more part${skipped === 1 ? '' : 's'} than it tries at once. Those are not checked.`))
-    body.append(button("What's on this page?", 'plainbtn', () => { api.close(); deps.openTour() }))
     body.append(el('p', 'muted', 'It uses a hidden copy of the page, and what that copy would save, order or delete is never sent.'))
+    body.append(tools.menu(() => { api.close(); deps.openTour() }, languages()))
   }
 
   const results = (findings: Finding[], checked: number, skipped: number) => {
@@ -282,10 +298,47 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
     return [b, says]
   }
 
+  const languages = () => {
+    const l = el('label', 'muted', 'Language: ')
+    l.style.cssText = 'display:block;margin-top:10px'
+    const s = el('select', 'lang')
+    for (const [code, name] of LANGS) { const o = el('option', '', name); o.value = code; o.selected = code === getLang(); s.append(o) }
+    s.addEventListener('change', () => { setLang(s.value); home() })
+    l.append(s)
+    return l
+  }
+  const screen = (title: string) => {
+    busy = false; atHome = false; label()
+    body.textContent = ''
+    const back = button('Back', 'back', () => { deps.unshow(); home() })
+    body.append(back, el('h2', '', title))
+    box.scrollTop = 0
+    return body
+  }
+  const tools = makeTools({
+    el, button, get, send, copy: deps.copy, copyFix: (ask, text) => copyFix(ask, text), show: deps.show, unshow: deps.unshow, inspect: deps.inspect, attribute: deps.attribute,
+    openPart: (loc) => { const ok = deps.openPart(loc); if (ok) api.close(); return ok },
+    options: () => ({ ...options(), signal: stopNow!.signal }), screen, root: () => shadow,
+    busy: (title, line) => {
+      busy = true; atHome = false; body.textContent = ''
+      stopNow = new AbortController()
+      const p = el('p', 'muted', line)
+      body.append(el('h2', '', title), p, button('Stop', 'plainbtn', () => { stopNow?.abort(); busy = false; home('Stopped.') }))
+      return (t) => { p.textContent = t }
+    },
+    stopped: () => { const s = !!stopNow?.signal.aborted; if (!s) busy = false; return s },
+    problems: () => crashes,
+  })
+
   const api: Panel = {
+    whatIfInto: (target, loc) => tools.whatIfInto(target, loc),
+    changeInto: (target, info) => tools.changeInto(target, info),
+    problem: (message, frames) => crashes.add(message, '', true, frames),
+    clearProblems: () => { if (crashes.list.length) crashes.clear() },
     toggle() {
       if (open()) return api.close()
       box.style.display = 'block'
+      if (!busy && atHome && crashes.list.some((p) => p.crash)) return void tools.crash()
       if (!busy && atHome) { home(); void refresh().then(() => { if (!busy && open() && atHome) home() }) }
     },
     close() { box.style.display = 'none'; atHome = true; deps.unshow() },
@@ -311,7 +364,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
       })
       target.append(start)
     },
-    destroy() { clearTimeout(timer); stopNow?.abort(); launch.remove(); box.remove() },
+    destroy() { crashes.stop(); tools.destroy(); clearTimeout(timer); stopNow?.abort(); launch.remove(); box.remove() },
   }
   let carryOn: { text: string; at: number } | null = null
   try { carryOn = JSON.parse(sessionStorage.getItem(NOTE) ?? 'null') } catch { /* nothing to carry on with */ }

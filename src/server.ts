@@ -6,10 +6,17 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { traceElement, tourLine } from './trace.js'
 import { explain, resolveModel, type ExplainOptions, type Resolved } from './explain.js'
+import path from 'node:path'
 import { saveClick } from './clicks.js'
 import { historyFor, lineDiff, type History } from './history.js'
 import { fixContext } from './context.js'
-import { readPages, savePage, saveNote, type CheckNote, type ProblemNote } from './notes.js'
+import { launchCheck, launchHeadline, launchPrompt } from './audit.js'
+import { appMap, mapMarkdown } from './map.js'
+import { whereIs } from './search.js'
+import { describeEdit } from './changes.js'
+import { applyEdit, editable } from './edit.js'
+import { explainCrash, projectFile } from './crash.js'
+import { readNote, readPages, savePage, saveNote, type CheckNote, type ErrorNote, type PageCheckNote, type ProblemNote } from './notes.js'
 
 export interface HandlerContext {
   root: () => string
@@ -20,7 +27,7 @@ export interface HandlerContext {
   undo?: boolean
 }
 
-export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank'
+export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank' | 'launch' | 'map' | 'where' | 'changes' | 'editable' | 'edit' | 'crash' | 'pagecheck'
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void
 
 const MAX_BODY = 20_000
@@ -140,6 +147,51 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
       if (!h) return send(res, 200, { ok: false, reason: 'Undo is turned off in your settings.' })
       send(res, 200, body?.redo ? h.redo() : h.undo(str(body?.rev, 40)))
     }),
+    // Is it ready to launch? Reads the code only.
+    launch(req, res) {
+      if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
+      const items = launchCheck(ctx.root())
+      send(res, 200, { headline: launchHeadline(items), items: items.map((i) => ({ ...i, prompt: launchPrompt(i) })) })
+    },
+    map(req, res) {
+      if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
+      const map = appMap(ctx.root())
+      send(res, 200, { map, markdown: mapMarkdown(map, path.basename(ctx.root())) })
+    },
+    where: post((body, res) => send(res, 200, { hits: whereIs(ctx.root(), str(body?.query, 200)) })),
+    // The last edit, or everything since the page was remembered, in plain words.
+    changes(req, res) {
+      if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
+      const h = history()
+      if (!h) return send(res, 200, { off: true })
+      h.scan()
+      send(res, 200, describeEdit(ctx.root(), h.lastChanges()))
+    },
+    editable: post((body, res) => send(res, 200, editable(ctx.root(), str(body?.loc, 300), str(body?.shown, 1000)))),
+    // Edit in place: writes to one source file, through the Undo history.
+    edit: post((body, res) => {
+      const opt = (v: unknown, n: number) => (typeof v === 'string' ? str(v, n) : undefined)
+      const done = applyEdit(ctx.root(), history(), { loc: str(body?.loc, 300), shown: str(body?.shown, 1000), wasText: opt(body?.wasText, 1000), wasClasses: opt(body?.wasClasses, 1000), text: opt(body?.text, 1001), classes: opt(body?.classes, 1000) })
+      send(res, 200, done.ok ? { ...done, rev: history()?.last()?.rev } : done)
+    }),
+    // A crash or console error, explained.
+    crash: post((body, res) => {
+      const message = str(body?.message, 2000)
+      if (!message) return send(res, 400, { error: 'bad request' })
+      const frames = (Array.isArray(body?.frames) ? body.frames.slice(0, 20) : []).map((f: any) => ({ fn: str(f?.fn, 100), file: projectFile(ctx.root(), str(f?.file, 500)), line: Number(f?.line) || 0, column: Number(f?.column) || 0, exact: !!f?.exact }))
+      const out = explainCrash(ctx.root(), message, frames)
+      saveNote<ErrorNote>(ctx.root(), 'error', { message, frames, path: str(body?.path, 300), at: new Date().toISOString() })
+      send(res, 200, out)
+    }),
+    // What the phone, easy-to-use and "what if" checks found, so your coding agent can read it.
+    pagecheck: post((body, res) => {
+      const kind = str(body?.kind, 20)
+      if (!/^(phone|access|whatif)$/.test(kind)) return send(res, 400, { error: 'bad request' })
+      const findings = (Array.isArray(body?.findings) ? body.findings.slice(0, 40) : []).map((f: any) => ({ what: str(f?.what, 200), lines: strings(f?.lines, 6, 300), ...(f?.loc ? { loc: str(f.loc, 300) } : {}) }))
+      const old = readNote<PageCheckNote>(ctx.root(), 'pagechecks') ?? {}
+      saveNote<PageCheckNote>(ctx.root(), 'pagechecks', { ...old, [kind]: { path: str(body?.path, 300), findings, at: new Date().toISOString() } })
+      send(res, 204)
+    }, MAX_PAGE),
     trace(req, res) {
       if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
       const query = new URL(req.url ?? '', 'http://localhost').searchParams
@@ -171,7 +223,7 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
     explain: post(async (body, res) => {
       const trace = traceElement(ctx.root(), str(body?.loc, 300), formOf(body))
       if (!trace) return send(res, 404, { error: 'not found' })
-      send(res, 200, await explain(ctx.root(), await model(), factsFrom(body), trace, strings(body?.live, 12, 200)))
+      send(res, 200, await explain(ctx.root(), await model(), factsFrom(body), trace, strings(body?.live, 12, 200), str(body?.lang, 10)))
     }),
   }
 }

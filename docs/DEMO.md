@@ -15,3 +15,14 @@
 **Before the edit:** Place order sends `total = 30`. **After it:** `total = null`, and the page says "Total: Rs NaN". The AI renamed `qty` to `quantity` in one file and nowhere else.
 
 If a judge asks "is that edit staged?": yes, `demo/ai-edit.mjs` makes it, so the demo is the same every time. Break check knows nothing about it, and you can change any file in `demo/src` by hand instead.
+
+## If you have another minute
+
+| Do | Say |
+| --- | --- |
+| Run `npm run demo:edit` again, press **WhatsThis**, then **What did the last edit change?** | "It reads the edit for me: the AI now says quantity where the other files still say qty. That is the bug, before I even ran a check." |
+| Press **What if the server fails?** | "It acts out a broken server, a slow one, an empty answer and a logged-out one. Place order copes. Delete all orders can be pressed twice." |
+| Alt + click the heading, **Change the words or the look**, type a new name, **Save it in my code**, then **Undo**. | "I can fix a word myself, in the real code, and take it back." |
+| Pick **हिन्दी** at the bottom of the panel, then Alt + click **Place order**. | "And it explains my app in my language." |
+
+Run `npm run demo:reset` when you're done.
