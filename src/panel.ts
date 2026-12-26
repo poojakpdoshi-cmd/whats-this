@@ -131,7 +131,9 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
   let atHome = true
   const open = () => box.style.display === 'block'
 
-  const crashes = watchCrashes(() => { if (!busy) label() })
+  let started = false
+  const crashes = watchCrashes(() => { if (started && !busy) label() })
+  started = true
   const label = () => {
     if (crashes.list.some((p) => p.crash)) { launch.className = 'launch crash'; launch.textContent = 'Something went wrong. See why?'; return }
     const news = !!status?.remembered && status.edits.length > 0 && status.edits[0].rev !== checkedRev
@@ -367,6 +369,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
     },
     destroy() { crashes.stop(); tools.destroy(); clearTimeout(timer); stopNow?.abort(); launch.remove(); box.remove() },
   }
+  label()
   let carryOn: { text: string; at: number } | null = null
   try { carryOn = JSON.parse(sessionStorage.getItem(NOTE) ?? 'null') } catch { /* nothing to carry on with */ }
   void refresh().then(() => {

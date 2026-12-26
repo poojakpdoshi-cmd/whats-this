@@ -117,9 +117,13 @@ export function watchCrashes(onChange: () => void): { list: Problem[]; add(messa
   return {
     list, add,
     clear() { list.length = 0; onChange() },
-    stop() { if (console.error === mine) console.error = real; window.removeEventListener('error', onError); window.removeEventListener('unhandledrejection', onReject) },
+    stop() { if (console.error === mine) console.error = real;  window.removeEventListener('error', onError); window.removeEventListener('unhandledrejection', onReject) },
   }
 }
 
-/** Runs before your app does, so a crash on the very first line is noticed too. */
-export const EARLY_SCRIPT = `window.__whatsthisEarly=[];(function(){function n(m,s){var l=window.__whatsthisEarly;if(l&&l.length<5)l.push({message:String(m),stack:s||''})}addEventListener('error',function(e){if(e.message)n(e.message,e.error&&e.error.stack)});addEventListener('unhandledrejection',function(e){var r=e.reason;n(r&&r.message||r,r&&r.stack)})})()`
+/**
+ * Runs before your app does, so a crash on the very first line is noticed too.
+ * Chrome keeps quiet about an answer that can't be read ("<!doctype" where data should be), one of the
+ * most common mistakes. The same error made here is an ordinary one, and knows the line that asked.
+ */
+export const EARLY_SCRIPT = `window.__whatsthisEarly=[];(function(){function n(m,s){var l=window.__whatsthisEarly;if(l&&l.length<5)l.push({message:String(m),stack:s||''})}addEventListener('error',function(e){if(e.message)n(e.message,e.error&&e.error.stack)});addEventListener('unhandledrejection',function(e){var r=e.reason;n(r&&r.message||r,r&&r.stack)});var P=window.Response&&Response.prototype,j=P&&P.json;if(j)P.json=function(){var a=new Error().stack||'';return j.call(this).catch(function(e){if(!(e instanceof SyntaxError))throw e;var x=new SyntaxError(e.message);try{x.stack='SyntaxError: '+e.message+'\\n'+a.split('\\n').slice(1).join('\\n')}catch(y){}throw x})}})()`

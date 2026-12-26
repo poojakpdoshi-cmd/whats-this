@@ -179,6 +179,20 @@ describe('the tools in real Chromium', () => {
     expect(await clip()).toContain("const first = user.name.split(' ')[0]")
   }, 30_000)
 
+  it('notices an answer that is not data, and a crash from before WhatsThis was ready', async () => {
+    await page.route('**/api/notes', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><p>Not here</p>' }))
+    await page.addInitScript(() => { if (window === window.top) setTimeout(() => { throw new Error('early bird') }, 15) })
+    await page.reload()
+    await inBox('.launch.crash').waitFor()
+    await page.waitForTimeout(300)
+    await inBox('.launch').click()
+    await heading(/What went wrong$/)
+    const text = await panel()
+    expect(text).toContain('The server sent a web page instead of data')
+    expect(text).toMatch(/src\/api\.ts, line [45]/)
+    expect(text).toContain('early bird')
+  }, 30_000)
+
   it('explains a typo that stops the code from loading, then lets go when it is fixed', async () => {
     const file = path.join(root, 'src/Profile.tsx')
     const good = fs.readFileSync(file, 'utf8')
