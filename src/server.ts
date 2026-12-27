@@ -17,6 +17,16 @@ import { whereIs } from './search.js'
 import { describeEdit } from './changes.js'
 import { applyEdit, editable } from './edit.js'
 import { explainCrash, projectFile } from './crash.js'
+import { safetyCheck, safetyHeadline, changingGets } from './safety.js'
+import { envExample, settingLines, settingsHeadline, settingsReport } from './settings.js'
+import { moneyHeadline, moneyReport } from './money.js'
+import { leftoverBlocks, leftoverHeadline, leftoverPrompt, leftovers } from './leftovers.js'
+import { agentNotes, readmeText } from './handover.js'
+import { checklistText, thingsToTry } from './checklist.js'
+import { healthReport } from './report.js'
+import { usesLines, usesOf } from './uses.js'
+import { pagesOf } from './project.js'
+import { routePattern } from './audit.js'
 import { readNote, readPages, savePage, saveNote, type CheckNote, type ErrorNote, type PageCheckNote, type ProblemNote } from './notes.js'
 
 export interface HandlerContext {
@@ -28,7 +38,7 @@ export interface HandlerContext {
   undo?: boolean
 }
 
-export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank' | 'launch' | 'map' | 'where' | 'changes' | 'editable' | 'edit' | 'crash' | 'pagecheck' | 'timeline' | 'data'
+export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank' | 'launch' | 'map' | 'where' | 'changes' | 'editable' | 'edit' | 'crash' | 'pagecheck' | 'timeline' | 'data' | 'safety' | 'settings' | 'money' | 'leftovers' | 'handover' | 'totry' | 'health' | 'pages' | 'uses'
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void
 
 const MAX_BODY = 20_000
@@ -63,6 +73,14 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
       try { body = JSON.parse(raw) } catch { return send(res, 400, { error: 'bad request' }) }
       try { await run(body, res) } catch { if (!res.headersSent) send(res, 500, { error: 'failed' }) }
     })
+  }
+
+  /** Something to read, worked out from the code. */
+  const get = (run: () => unknown): Handler => (req, res) => {
+    if (!allowed(req, 'GET')) return send(res, 403, { error: 'forbidden' })
+    let body: unknown
+    try { body = run() } catch { return send(res, 500, { error: 'failed' }) }
+    send(res, 200, body)
   }
 
   let resolved: Promise<Resolved> | null = null
@@ -136,11 +154,12 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
       const problem = {
         problem: str(body?.problem, 2000),
         live: strings(body?.live, 16, 300),
+        ...(body?.wish ? { wish: true, uses: (() => { const u = usesOf(ctx.root(), loc); return u && (u.everywhere || u.pages.length > 1 || u.places.length > 1) ? usesLines(u) : [] })() } : {}),
         edit: body?.withEdit ? editText(mark, trace?.files) : '',
       }
       if (!trace && !problem.edit) return send(res, 404, { error: 'not found' })
       const facts = factsFrom(body)
-      if (body?.remember) saveNote<ProblemNote>(ctx.root(), 'problem', { ...problem, loc: trace ? loc : '', ...(form ? { form } : {}), facts, at: new Date().toISOString() })
+      if (body?.remember && !body?.wish) saveNote<ProblemNote>(ctx.root(), 'problem', { ...problem, loc: trace ? loc : '', ...(form ? { form } : {}), facts, at: new Date().toISOString() })
       send(res, 200, fixContext(ctx.root(), trace, facts, problem))
     }),
     undo: post((body, res) => {
@@ -179,6 +198,18 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
       const report = dataReport(ctx.root())
       send(res, 200, { report, markdown: dataText(report, path.basename(ctx.root())) })
     },
+    // Who can get in? Database rules and server addresses, from the code only.
+    safety: get(() => { const r = safetyCheck(ctx.root()); return { headline: safetyHeadline(r), ...r, items: r.items.map((i) => ({ ...i, prompt: launchPrompt(i) })) } }),
+    // Names of settings, never their values.
+    settings: get(() => { const r = settingsReport(ctx.root()); return { headline: settingsHeadline(r), ...r, settings: r.settings.map((s) => ({ ...s, lines: settingLines(s) })), example: envExample(r) } }),
+    money: get(() => { const r = moneyReport(ctx.root()); return { headline: moneyHeadline(r), ...r, items: r.items.map((i) => ({ ...i, prompt: launchPrompt(i) })) } }),
+    leftovers: get(() => { const r = leftovers(ctx.root()); return { headline: leftoverHeadline(r), blocks: leftoverBlocks(r), prompt: leftoverPrompt(r) } }),
+    handover: get(() => ({ readme: readmeText(ctx.root()), notes: agentNotes(ctx.root()) })),
+    totry: get(() => { const list = thingsToTry(ctx.root()); return { list, markdown: checklistText(list, path.basename(ctx.root())) } }),
+    health: get(() => ({ html: healthReport(ctx.root()), name: path.basename(ctx.root()) })),
+    // Every page there is, and the server addresses that must not be called for a try.
+    pages: get(() => { const { kind, pages } = pagesOf(ctx.root()); return { kind, pages: pages.map((p) => ({ ...p, match: routePattern(p.route).source })), hold: changingGets(ctx.root()) } }),
+    uses: post((body, res) => { const u = usesOf(ctx.root(), str(body?.loc, 300)); send(res, u ? 200 : 404, u ? { ...u, lines: usesLines(u) } : { error: 'not found' }) }),
     editable: post((body, res) => send(res, 200, editable(ctx.root(), str(body?.loc, 300), str(body?.shown, 1000)))),
     // Edit in place: writes to one source file, through the Undo history.
     edit: post((body, res) => {
@@ -198,7 +229,7 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
     // What the phone, easy-to-use and "what if" checks found, so your coding agent can read it.
     pagecheck: post((body, res) => {
       const kind = str(body?.kind, 20)
-      if (!/^(phone|access|whatif|speed|share)$/.test(kind)) return send(res, 400, { error: 'bad request' })
+      if (!/^(phone|access|whatif|speed|share|pages|forms)$/.test(kind)) return send(res, 400, { error: 'bad request' })
       const findings = (Array.isArray(body?.findings) ? body.findings.slice(0, 40) : []).map((f: any) => ({ what: str(f?.what, 200), lines: strings(f?.lines, 6, 300), ...(f?.loc ? { loc: str(f.loc, 300) } : {}) }))
       const old = readNote<PageCheckNote>(ctx.root(), 'pagechecks') ?? {}
       saveNote<PageCheckNote>(ctx.root(), 'pagechecks', { ...old, [kind]: { path: str(body?.path, 300), findings, at: new Date().toISOString() } })

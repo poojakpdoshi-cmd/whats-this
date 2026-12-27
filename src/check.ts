@@ -9,7 +9,7 @@
  * Each button gets a fresh copy, so one press can't affect the next.
  */
 import { cleanUrl } from './recorder.js'
-import type { CheckCall, PageSnapshot, PartResult } from './compare.js'
+import { nameOf, type CheckCall, type PageSnapshot, type PartResult } from './compare.js'
 
 export interface PartLike {
   element: Element
@@ -39,6 +39,10 @@ export interface CheckOptions {
   size?: { width: number; height: number }
   /** "What if": how the server behaves in the copy, from the start or only once a part is pressed. */
   pretend?: { how: Trouble; from: 'load' | 'press' }
+  /** Open this address of your app instead of the one you are on. */
+  path?: string
+  /** GET addresses that change something, as patterns. Not sent when a press asks for them. */
+  hold?: string[]
 }
 
 export type Trouble = 'fail' | 'slow' | 'empty' | 'loggedout'
@@ -109,7 +113,7 @@ function throwawayStorage(real: Storage, onWrite: (key: string) => unknown): Sto
   }) as unknown as Storage
 }
 
-export interface Log { asked: number; /** When the last server call ended. */ answered: number; pressed: boolean; calls: CheckCall[]; goes: string[]; other: string[]; errors: string[]; pending: number; left: boolean }
+export interface Log { asked: number; /** When the last server call ended. */ answered: number; pressed: boolean; calls: CheckCall[]; goes: string[]; other: string[]; errors: string[]; pending: number; left: boolean; /** Reading calls that your server answered with a problem. */ failed: { method: string; url: string; status: number }[] }
 
 /** The same kind of answer with nothing in it: every list is empty. */
 export function emptied(text: string): string {
@@ -135,6 +139,13 @@ function guard(win: any, log: Log, options: CheckOptions): void {
     if (log.pressed && !/[?&]_rsc=/.test(url)) log.calls.push(call)
     return call
   }
+  const mayRead = (method: string, url: string, body: unknown) => {
+    const full = new URL(url, win.document.baseURI)
+    // Your own code says that this GET changes something. Opening the page does it anyway, a try must not.
+    if (log.pressed && method === 'GET' && full.origin === location.origin && !(options.allow ?? []).includes(full.pathname) && (options.hold ?? []).some((h) => new RegExp(h).test(full.pathname))) return false
+    return onlyReads(method, full.href, body, options.allow)
+  }
+  const failed = (method: string, url: string, status: number) => { if (status >= 400 && !log.pressed && !/[?&]_rsc=/.test(url)) log.failed.push({ method, url: cleanUrl(url).split('?')[0], status }) }
   /** What a server would most likely say: yes, and here is what you sent me. */
   const answer = (body: unknown): string => {
     let sent: any
@@ -154,7 +165,7 @@ function guard(win: any, log: Log, options: CheckOptions): void {
     if (mine(url)) return realFetch(input, init)
     const method = String(init?.method ?? request?.method ?? 'GET').toUpperCase()
     const body = init?.body ?? (request && method !== 'GET' && method !== 'HEAD' ? await request.clone().text().catch(() => '') : undefined)
-    const reads = onlyReads(method, new URL(url, win.document.baseURI).href, body, options.allow)
+    const reads = mayRead(method, url, body)
     const call = start(method, url, !reads, body)
     const bad = trouble(url)
     log.pending++
@@ -169,6 +180,7 @@ function guard(win: any, log: Log, options: CheckOptions): void {
       if (reads) {
         const res = await realFetch(input, init)
         call.status = res.status
+        failed(method, url, res.status)
         return res
       }
       await new Promise((r) => setTimeout(r, 60))
@@ -185,10 +197,10 @@ function guard(win: any, log: Log, options: CheckOptions): void {
   XHR.send = function (body?: any) {
     const { method, url } = this.__wt ?? { method: 'GET', url: '' }
     if (mine(url)) return send.call(this, body)
-    const reads = onlyReads(method, new URL(url, win.document.baseURI).href, body, options.allow)
+    const reads = mayRead(method, url, body)
     const call = start(method, url, !reads, body)
     log.pending++
-    this.addEventListener('loadend', () => { log.pending--; log.answered = performance.now(); if (reads) call.status = this.status || null })
+    this.addEventListener('loadend', () => { log.pending--; log.answered = performance.now(); if (reads) { call.status = this.status || null; failed(method, url, this.status) } })
     const bad = trouble(url)
     const wrong = bad === 'fail' || bad === 'loggedout'
     if (reads && !wrong && bad !== 'empty') return bad === 'slow' ? void setTimeout(() => send.call(this, body), SLOW_MS) : send.call(this, body)
@@ -285,11 +297,11 @@ export function linesOf(doc: Document): string[] {
   return [...new Set(text.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).map((l) => (l.length > 80 ? l.slice(0, 77) + '...' : l)))]
 }
 
-export interface Copy { frame: HTMLIFrameElement; win: any; doc: Document; log: Log; settle(minMs: number): Promise<void>; remove(): void }
+export interface Copy { /** What the server said when it was asked for this page. */ status: number; frame: HTMLIFrameElement; win: any; doc: Document; log: Log; settle(minMs: number): Promise<void>; remove(): void }
 
 export async function openCopy(options: CheckOptions): Promise<Copy> {
   // Asked for anew each time: Next.js ties each page it hands out to one visit.
-  const html = await pageHtml()
+  const { html, status } = await pageHtml(options.path)
   const frame = document.createElement('iframe')
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms')
   frame.setAttribute('aria-hidden', 'true')
@@ -305,10 +317,11 @@ export async function openCopy(options: CheckOptions): Promise<Copy> {
   if (!inTime) { frame.remove(); throw new Error('The hidden copy did not open') }
   const win = frame.contentWindow as any
   const doc = win.document as Document
-  const log: Log = { asked: 0, answered: 0, pressed: false, calls: [], goes: [], other: [], errors: [], pending: 0, left: false }
+  const log: Log = { asked: 0, answered: 0, pressed: false, calls: [], goes: [], other: [], errors: [], pending: 0, left: false, failed: [] }
   // Writing into an empty page keeps its window, so the guard is in place before your app starts.
   // The page also gets this page's address, so your app opens on the same screen.
   doc.open()
+  if (options.path) win.history.replaceState(null, '', options.path)
   guard(win, log, options)
   doc.write(html)
   doc.close()
@@ -318,7 +331,7 @@ export async function openCopy(options: CheckOptions): Promise<Copy> {
   observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true })
   const maxWait = options.maxWaitMs ?? 8000
   return {
-    frame, win, doc, log,
+    status, frame, win, doc, log,
     async settle(minMs) {
       const t0 = performance.now()
       for (;;) {
@@ -349,6 +362,13 @@ export async function ready(copy: Copy, options: CheckOptions): Promise<PartLike
 
 const SAMPLE: Record<string, string> = { email: 'test@example.com', number: '1', range: '1', password: 'Test1234!', tel: '5550100', url: 'https://example.com', date: '2026-01-15', time: '10:00', 'datetime-local': '2026-01-15T10:00', month: '2026-01', week: '2026-W03', color: '#336699' }
 
+/** Puts these words in a box, the way React notices. */
+export function setValue(win: any, el: any, value: string): void {
+  Object.getOwnPropertyDescriptor((el.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement : win.HTMLInputElement).prototype, 'value')!.set!.call(el, value)
+  el.dispatchEvent(new win.Event('input', { bubbles: true }))
+  el.dispatchEvent(new win.Event('change', { bubbles: true }))
+}
+
 /** Types into a field the way a person would, so React notices. */
 function fill(win: any, el: any): void {
   const tag = el.tagName.toLowerCase()
@@ -363,7 +383,7 @@ function fill(win: any, el: any): void {
     if (el.value && type !== 'range') return
     let value = SAMPLE[type] ?? 'Test'
     if (type === 'number' || type === 'range') value = el.min && Number(el.min) > 1 ? el.min : value
-    Object.getOwnPropertyDescriptor((tag === 'textarea' ? win.HTMLTextAreaElement : win.HTMLInputElement).prototype, 'value')!.set!.call(el, value)
+    return setValue(win, el, value)
   }
   el.dispatchEvent(new win.Event('input', { bubbles: true }))
   el.dispatchEvent(new win.Event('change', { bubbles: true }))
@@ -387,7 +407,7 @@ export async function use(win: any, el: any): Promise<void> {
 }
 
 /** Filling a form's boxes first, or the browser would only say "please fill this in". */
-async function fillForm(win: any, form: any): Promise<void> {
+export async function fillForm(win: any, form: any): Promise<void> {
   if (!form) return
   for (const el of [...form.elements]) { fill(win, el); await wait(0) }
   await wait(30)
@@ -400,6 +420,9 @@ export function describe(parts: PartLike[]): (PartLike & { nth: number })[] {
   const seen = new Map<string, number>()
   return parts.map((p) => { const n = seen.get(looks(p)) ?? 0; seen.set(looks(p), n + 1); return { ...p, nth: n } })
 }
+
+/** Most parts to try that only show up after another press, like the buttons in a pop-up. */
+const MAX_INSIDE = 10
 
 async function press(copy: Copy, part: PartLike & { nth: number }): Promise<PartResult> {
   const { win, doc, log } = copy
@@ -428,9 +451,9 @@ async function press(copy: Copy, part: PartLike & { nth: number }): Promise<Part
   }
 }
 
-const pageHtml = async () => {
-  const res = await fetch(location.href, { headers: { Accept: 'text/html' }, cache: 'no-store' })
-  return res.text()
+const pageHtml = async (path?: string) => {
+  const res = await fetch(path ?? location.href, { headers: { Accept: 'text/html' }, cache: 'no-store' })
+  return { html: await res.text(), status: res.status }
 }
 
 /** Opens hidden copies of this page and presses everything on it, or only the parts asked for. */
@@ -444,6 +467,9 @@ export async function checkPage(options: CheckOptions, only?: (p: { loc: string 
     const limit = options.limit ?? 30
     const wanted = all.map((p, i) => ({ p, i })).filter(({ p }) => !only || only({ loc: at(p.location) })).slice(0, limit)
     const results: PartResult[] = new Array(wanted.length)
+    // Parts that weren't there before a press: the inside of a pop-up or a menu.
+    const known = new Set(all.map((p) => at(p.location)))
+    const inside: { opener: PartLike & { nth: number }; i: number; part: PartLike & { nth: number } }[] = []
     let next = 0
     let done = 0
     options.onProgress?.(0, wanted.length)
@@ -456,12 +482,40 @@ export async function checkPage(options: CheckOptions, only?: (p: { loc: string 
         try {
           const now = describe(await ready(copy, options))
           const same = now.find((x) => looks(x) === looks(p) && x.nth === p.nth) ?? now[i]
-          if (same) results[n] = await press(copy, same)
+          if (same) {
+            results[n] = await press(copy, same)
+            const stayed = !copy.log.left && !copy.log.goes.length && !copy.log.errors.length && !/^(INPUT|TEXTAREA|SELECT)$/.test(same.element.tagName)
+            if (stayed) for (const q of describe(options.parts(copy.doc))) if (!known.has(at(q.location)) && !(only && !only({ loc: at(q.location) }))) { known.add(at(q.location)); inside.push({ opener: p, i, part: q }) }
+          }
         } finally { copy.remove() }
         options.onProgress?.(++done, wanted.length)
       }
     }))
-    return { path: location.pathname, at: new Date().toISOString(), parts: results.filter(Boolean), text, errors, skipped: only ? 0 : Math.max(0, all.length - limit) }
+    const list = results.filter(Boolean)
+    const more = inside.sort((a, b) => a.i - b.i).slice(0, MAX_INSIDE)
+    const deep: PartResult[] = new Array(more.length)
+    let turn = 0
+    await Promise.all([0, 1, 2].map(async () => {
+      while (turn < more.length && !options.signal?.aborted) {
+        const n = turn++
+        const { opener, i, part } = more[n]
+        options.onProgress?.(wanted.length + n, wanted.length + more.length)
+        const copy = await openCopy(options)
+        try {
+          const now = describe(await ready(copy, options))
+          const first = now.find((x) => looks(x) === looks(opener) && x.nth === opener.nth) ?? now[i]
+          if (!first) continue
+          copy.log.pressed = true
+          await use(copy.win, first.element); await copy.settle(300)
+          const there = describe(options.parts(copy.doc)).find((x) => looks(x) === looks(part) && x.nth === part.nth)
+          if (!there) continue
+          // Only what the second press does counts.
+          Object.assign(copy.log, { calls: [], goes: [], other: [] })
+          deep[n] = { ...(await press(copy, there)), via: nameOf(opener), viaLoc: at(opener.location) }
+        } finally { copy.remove() }
+      }
+    }))
+    return { path: location.pathname, at: new Date().toISOString(), parts: [...list, ...deep.filter(Boolean)], text, errors, skipped: only ? 0 : Math.max(0, all.length - limit) }
   } finally {
     first.remove()
     if (focused && document.activeElement !== focused) focused.focus?.({ preventScroll: true })

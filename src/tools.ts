@@ -9,6 +9,7 @@ import { speedCheck, watchShifts } from './speed.js'
 import { shareCard } from './share.js'
 import { WORDS } from './words.js'
 import { getLang } from './i18n.js'
+import { makeMore, MORE_CSS } from './more.js'
 import type { PageFinding } from './findings.js'
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => HTMLElementTagNameMap[K]
@@ -76,7 +77,7 @@ export const TOOLS_CSS = `
   .panel .back { color: #6ea8fe; } .change .muted, .whatif .muted { color: #9da7b3; }
   .found .bad .state, .found .fix .state { color: #ff7b72; } .found .look .state { color: #e3b341; } .found .good .state { color: #56d364; }
 }
-`
+${MORE_CSS}`
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 const STATE = { bad: 'Fix this', look: 'Worth a look', good: 'Fine', fix: 'Fix first', tidy: 'Nice to do' }
@@ -405,6 +406,8 @@ export function makeTools(d: ToolsDeps) {
     body.append(list)
   }
 
+  const more = makeMore(d, { findingList, copyText, saveNote, count, failed, state: STATE })
+
   /** The part of the first screen with everything else on it. */
   const menu = (openTour: () => void, language: HTMLElement) => {
     const box = el('div', 'tools')
@@ -416,17 +419,26 @@ export function makeTools(d: ToolsDeps) {
     group('Check it before others use it')
     if (n) tool(`What went wrong? (${n})`, 'Errors your app had, in plain words', () => void crash())
     tool('Is it ready to launch?', 'What to fix before other people use it', () => void launch())
+    tool('Do all pages open?', 'Opens every page, also the ones you are not looking at', () => void more.pages())
+    tool('Do the forms cope?', 'Empty, odd input, pressed twice', () => void more.forms())
+    tool('Who can get in?', 'Database rules, server addresses, passwords', () => void more.safety())
     tool('What if the server fails?', 'Errors, slow answers, empty answers, logged out', () => void whatIf())
     tool('Does it fit a phone?', 'What sticks out, is cut off or too small to tap', () => void phone())
     tool('Can everyone use it?', 'Names, labels, colors, keyboard', access)
     tool('Why does it feel slow?', 'Big pictures, slow or repeated calls, a page that jumps', speed)
     tool('How does the shared link look?', 'On WhatsApp, X, Slack', () => void share())
+    tool('What could cost you money?', 'Paid services, and calls that run too often', () => void more.money())
+    tool('Settings your app needs', 'Names from .env, what is missing, where to find it', () => void more.settings())
+    tool('Things to try yourself', 'A checklist made for this app', () => void more.totry())
+    tool('Health report', 'Everything on one page, to keep or to send', () => void more.report())
     group('Understand it')
     tool('What did the last edit change?', 'In plain words, file by file', () => void changes())
     tool('Earlier versions', 'Go back to before any of the last edits', () => void timeline())
     tool("What's on this page?", 'Everything you can click or type in', openTour)
     tool('Map of your app', 'Pages, parts, server calls and data', () => void map())
     tool('What does it know about people?', 'Personal details, where they are kept, who gets them', () => void people())
+    tool('What can be thrown away?', 'Files, code and packages that nothing uses', () => void more.left())
+    tool('README and notes for your AI', 'Made from your code', () => void more.handover())
     tool('Words explained', 'API, state, 404 and more', words)
     box.append(language)
     return box
@@ -511,5 +523,5 @@ export function makeTools(d: ToolsDeps) {
     target.append(start)
   }
 
-  return { menu, crash, changes, whatIfInto, changeInto, destroy: () => { closeView(); shifts.stop() } }
+  return { menu, crash, changes, whatIfInto, changeInto, wishInto: more.wishInto, destroy: () => { closeView(); shifts.stop() } }
 }

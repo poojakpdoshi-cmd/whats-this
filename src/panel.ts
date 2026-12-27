@@ -154,7 +154,10 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
      }, 3000)
   }
 
-  const options = (onProgress?: CheckOptions['onProgress']): CheckOptions => ({ parts: deps.parts, blankUrl: `${deps.url}/blank`, ignorePrefix: deps.ignorePrefix, allow: deps.allow, onProgress, signal: (stopNow = new AbortController()).signal })
+  // GET addresses that change something, read from your server code.
+  let hold: string[] = []
+  const learn = () => get('pages').then((p) => { hold = p.hold }).catch(() => {})
+  const options = (onProgress?: CheckOptions['onProgress']): CheckOptions => ({ parts: deps.parts, hold, blankUrl: `${deps.url}/blank`, ignorePrefix: deps.ignorePrefix, allow: deps.allow, onProgress, signal: (stopNow = new AbortController()).signal })
 
   const working = (title: string) => {
     busy = true
@@ -168,6 +171,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
   const remember = async () => {
     const progress = working('Remembering how it works now')
     try {
+      await learn()
       const snapshot = await checkPage(options(progress))
       if (stopNow?.signal.aborted) return failed('Stopped. Nothing was remembered.')
       if (!snapshot.parts.length && !snapshot.text.length) return failed("The page looks empty, so there's nothing to remember yet.")
@@ -185,12 +189,15 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
     try {
       const { snapshot: before } = await get('baseline') as { snapshot: PageSnapshot | null }
       if (!before) return failed('There is nothing remembered for this page yet.')
+      await learn()
       const rev = (await get('status') as Status).edits[0]?.rev ?? ''
       const now = await checkPage(options(progress))
       let findings = comparePages(before, now)
       // Look twice at anything that differs. A clock or a random number is not a break.
       const again = new Set(findings.map((f) => f.loc).filter(Boolean))
       if (findings.length && !stopNow?.signal.aborted) {
+        // To look inside a pop-up again, it has to be opened again.
+        for (const p of now.parts) if (p.viaLoc && again.has(p.loc)) again.add(p.viaLoc)
         const second = await checkPage(options(progress), (p) => again.has(p.loc))
         const redone = now.parts.map((p) => second.parts.find((s) => s.loc === p.loc && s.nth === p.nth) ?? p)
         findings = steady(findings, comparePages(before, { ...now, parts: redone, text: second.text, errors: second.errors }))
@@ -280,7 +287,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
     if (status?.edits.length || status?.canRedo) body.append(...undoRow(findings.some((f) => f.level === 'broke')))
     body.append(button(findings.length ? 'This is what I wanted' : 'Remember this version', 'plainbtn', () => void remember()), button('Check again', 'plainbtn', () => void check()))
     if (skipped) body.append(el('p', 'muted', `${skipped} more part${skipped === 1 ? '' : 's'} on this page were not tried.`))
-    body.append(el('p', 'muted', "Not tried: your server's own saving, since nothing was really sent, and anything that only appears after a press."))
+    body.append(el('p', 'muted', "Not tried: your server's own saving, since nothing was really sent, and anything that takes more than two presses to get to."))
   }
 
   /** A copy button that says how much smaller the message is. */
@@ -335,12 +342,12 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
 
   const api: Panel = {
     whatIfInto: (target, loc) => tools.whatIfInto(target, loc),
-    changeInto: (target, info) => tools.changeInto(target, info),
+    changeInto: (target, info) => { const [a, b] = [el('div'), el('div')]; target.append(a, b); tools.changeInto(a, info); tools.wishInto(b, info) },
     problem: (message, frames) => crashes.add(message, '', true, frames),
     clearProblems: () => { if (crashes.list.length) crashes.clear() },
     toggle() {
       if (open()) return api.close()
-      box.style.display = 'block'
+      box.style.display = 'block'; void learn()
       if (!busy && atHome && crashes.list.some((p) => p.crash)) return void tools.crash()
       if (!busy && atHome) { home(); void refresh().then(() => { if (!busy && open() && atHome) home() }) }
     },
@@ -354,6 +361,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
           let lines = live()
           // Not tried for real yet: press it in a hidden copy, so your AI knows what happens.
           if (!lines.length) {
+            await learn()
             const key = `${info.location.file}:${info.location.line}:${info.location.column}`
             const page = await checkPage(options(), (p) => p.loc === key).catch(() => null)
             lines = page?.parts[0] ? pressLines(page.parts[0]) : []

@@ -23,6 +23,9 @@ export interface PartResult {
   components: string[]
   /** 0 for the first part that looks exactly like this, 1 for the second... */
   nth: number
+  /** The part that has to be pressed first, for something inside a pop-up. */
+  via?: string
+  viaLoc?: string
   disabled: boolean
   calls: CheckCall[]
   /** Words that appeared on the screen, and words that went away. */
@@ -60,6 +63,8 @@ export interface Finding {
 
 export const nameOf = (p: { kind: string; label: string }) => (p.label ? `${p.kind} that says "${p.label}"` : p.kind)
 
+/** The same, with how to get to it. */
+const named = (p: PartResult) => (p.via ? `${nameOf(p)} (after you press ${p.via})` : nameOf(p))
 const own = (p: PartResult) => p.components.at(-1) ?? ''
 const noDigits = (s: string) => s.replace(/\d+/g, '#')
 
@@ -72,7 +77,8 @@ export function matchParts(before: PartResult[], after: PartResult[]): Map<PartR
     (a, b) => a.kind === b.kind && !!a.label && a.label === b.label && a.nth === b.nth,
     (a, b) => a.file === b.file && a.kind === b.kind && own(a) === own(b) && noDigits(a.label) === noDigits(b.label),
   ]
-  for (const same of rules) {
+  for (const rule of rules) {
+    const same = (a: PartResult, b: PartResult) => !a.via === !b.via && rule(a, b)
     for (const a of before) {
       if (pairs.has(a)) continue
       const b = after.find((x) => !taken.has(x) && same(a, x))
@@ -82,7 +88,7 @@ export function matchParts(before: PartResult[], after: PartResult[]): Map<PartR
   // Last resort: the only one of its kind left in the same part of the app was probably reworded.
   for (const a of before) {
     if (pairs.has(a)) continue
-    const like = (x: PartResult) => x.file === a.file && x.kind === a.kind && own(x) === own(a)
+    const like = (x: PartResult) => x.file === a.file && x.kind === a.kind && own(x) === own(a) && !x.via === !a.via
     const left = after.filter((x) => !taken.has(x) && like(x))
     if (left.length === 1 && before.filter((x) => !pairs.has(x) && like(x)).length === 1) { pairs.set(a, left[0]); taken.add(left[0]) }
   }
@@ -156,7 +162,7 @@ function comparePart(a: PartResult, b: PartResult, textNow: string[]): Finding |
   else if (a.label !== b.label) changed.push(`It now says "${b.label}" instead of "${a.label}".`)
 
   if (!broke.length && !changed.length) return null
-  return { level: broke.length ? 'broke' : 'changed', what: nameOf(a.label ? a : b), lines: [...broke, ...changed], ...where(b) }
+  return { level: broke.length ? 'broke' : 'changed', what: named(a.label ? a : b), lines: [...broke, ...changed], ...where(b) }
 }
 
 const where = (p: PartResult) => ({ loc: p.loc, form: p.form, kind: p.kind, label: p.label, components: p.components })
@@ -175,10 +181,10 @@ export function comparePages(before: PageSnapshot, after: PageSnapshot): Finding
     const b = pairs.get(a)
     if (b) { const f = comparePart(a, b, after.text); if (f) out.push(f) }
     // Past the limit a part may still be there, so don't claim that it's gone.
-    else if (!after.skipped) out.push({ level: 'broke', what: nameOf(a), lines: ['It is gone from this page.'], ...where(a) })
+    else if (!after.skipped) out.push({ level: 'broke', what: named(a), lines: [a.via ? 'It no longer shows up.' : 'It is gone from this page.'], ...where(a) })
   }
   const known = new Set(pairs.values())
-  if (!before.skipped) for (const b of after.parts) if (!known.has(b)) out.push({ level: 'new', what: nameOf(b), lines: ['This is new on the page.'], ...where(b) })
+  if (!before.skipped) for (const b of after.parts) if (!known.has(b)) out.push({ level: 'new', what: named(b), lines: ['This is new on the page.'], ...where(b) })
 
   const labels = (s: PageSnapshot) => s.parts.map((p) => p.label)
   const lost = minus(before.text, [...after.text, ...labels(before)])

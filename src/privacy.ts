@@ -14,7 +14,7 @@ const ASKS: [string, RegExp][] = [
   ['Home address', /\b(address|street|city|pincode|pin.?code|zip|postal)/i], ['Date of birth or age', /birth|\bdob\b|\bage\b/i], ['ID number', /aadhaa?r|\bpan.?(card|number)|passport|\bssn\b/i], ['Name', /\b(first|last|full|your|user)?.?name\b/i],
 ]
 /** Well-known services, and what they usually get to see. */
-const SERVICES: [RegExp, string][] = [
+export const SERVICES: [RegExp, string][] = [
   [/^(@stripe\/|stripe$)/, 'Stripe (payments): card details and what people buy'], [/^razorpay|^react-razorpay/, 'Razorpay (payments): payment details and what people buy'], [/^@paypal\//, 'PayPal (payments): payment details and what people buy'],
   [/^@supabase\//, 'Supabase (database and sign-in): what your app saves there'], [/^(firebase|firebase-admin|@firebase\/)/, 'Firebase (database and sign-in): what your app saves there'], [/^(mongodb|mongoose)$/, 'MongoDB (database): what your app saves there'],
   [/^@clerk\//, 'Clerk (sign-in): names, emails and sign-ins'], [/^(@auth0\/|auth0)/, 'Auth0 (sign-in): names, emails and sign-ins'], [/^next-auth|^@auth\//, 'Auth.js (sign-in): names and emails from the sign-in people choose'],
