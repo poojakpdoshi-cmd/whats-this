@@ -36,7 +36,7 @@ describe('MCP server over stdio (as Claude Code or Cursor would start it)', () =
     await client.connect(transport)
     try {
       const tools = (await client.listTools()).tools.map((t) => t.name).sort()
-      expect(tools).toEqual(['whatsthis_app_map', 'whatsthis_break_check', 'whatsthis_error', 'whatsthis_explain', 'whatsthis_last_click', 'whatsthis_last_edit', 'whatsthis_launch_check', 'whatsthis_page_checks', 'whatsthis_personal_data', 'whatsthis_problem', 'whatsthis_recent_clicks', 'whatsthis_where_is'])
+      expect(tools).toEqual(['whatsthis_app_map', 'whatsthis_break_check', 'whatsthis_costs', 'whatsthis_error', 'whatsthis_explain', 'whatsthis_last_click', 'whatsthis_last_edit', 'whatsthis_launch_check', 'whatsthis_leftovers', 'whatsthis_page_checks', 'whatsthis_personal_data', 'whatsthis_problem', 'whatsthis_recent_clicks', 'whatsthis_settings', 'whatsthis_what_uses_this', 'whatsthis_where_is', 'whatsthis_who_can_get_in'])
 
       expect(textOf(await client.callTool({ name: 'whatsthis_last_click', arguments: {} }))).toMatch(/^Nothing has been clicked yet/)
 

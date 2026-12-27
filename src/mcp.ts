@@ -13,6 +13,12 @@ import { fixContext } from './context.js'
 import { launchCheck, launchText } from './audit.js'
 import { appMap, mapMarkdown } from './map.js'
 import { dataReport, dataText } from './privacy.js'
+import { safetyCheck, safetyText } from './safety.js'
+import { settingsReport, settingsText } from './settings.js'
+import { moneyReport, moneyText } from './money.js'
+import { leftovers, leftoverText } from './leftovers.js'
+import { usesLines, usesOf } from './uses.js'
+import { PAGE_CHECKS } from './report.js'
 import { hitsText, whereIs } from './search.js'
 import { changesText, describeEdit } from './changes.js'
 import { readLastEdit } from './history.js'
@@ -144,18 +150,48 @@ export function createMcpServer(root: string): McpServer {
     inputSchema: {},
   }, async () => text(dataText(dataReport(root))))
 
+  server.registerTool('whatsthis_who_can_get_in', {
+    title: 'Who can get in?',
+    description: 'Open doors read from the code: database tables without rules (Supabase, Firebase), server addresses that change data without a login check, passwords checked in the browser, text glued into database commands. Also lists who can use each table and address. Use it before launch, after you add a table or an API route, and when they ask if the app is safe.',
+    inputSchema: {},
+  }, async () => text(safetyText(safetyCheck(root))))
+
+  server.registerTool('whatsthis_settings', {
+    title: 'Which settings does the app need?',
+    description: 'Every name the code reads from .env, whether it has a value (never the value itself), what is missing, and names that can not work in the browser the way they are written. Use it when a key "is undefined", when the live app does not work but the local one does, or before they put the app online.',
+    inputSchema: {},
+  }, async () => text(settingsText(settingsReport(root))))
+
+  server.registerTool('whatsthis_costs', {
+    title: 'What could cost money?',
+    description: 'Paid services the code uses, and calls that run too often: loops without end, timers, a call for every letter typed. Use it when they ask about costs or a high bill.',
+    inputSchema: {},
+  }, async () => text(moneyText(moneyReport(root))))
+
+  server.registerTool('whatsthis_leftovers', {
+    title: 'What can be thrown away?',
+    description: 'Files, functions, packages and pictures that nothing seems to use, and files that are nearly the same. Use it for a clean-up. Check each one before you delete it.',
+    inputSchema: {},
+  }, async () => text(leftoverText(leftovers(root))))
+
+  server.registerTool('whatsthis_what_uses_this', {
+    title: 'What else uses this?',
+    description: 'The pages and places that change along when you change one part, given its location like "src/App.tsx:20:5". Use it before you edit a shared part.',
+    inputSchema: { loc: z.string().describe('File, line and column, like src/App.tsx:20:5') },
+  }, async ({ loc }) => { const u = usesOf(root, loc); return text(u ? [`${u.file}${u.component ? `, in ${u.component}` : ''}`, ...usesLines(u)].join('\n') : `WhatsThis could not read ${loc}.`) })
+
   server.registerTool('whatsthis_page_checks', {
-    title: 'Phone, easy-to-use, speed, sharing and "what if" checks',
-    description: 'What the person\'s last checks in the browser found: does the page fit a phone, can everyone use it, what makes it slow, how its shared link looks, and what happens when the server fails, is slow, sends nothing or says they are logged out. Use it when they ask you to fix those.',
+    title: 'Pages, forms, phone, easy-to-use, speed, sharing and "what if" checks',
+    description: 'What the person\'s last checks in the browser found: do all pages open, do the forms cope with odd input, does the page fit a phone, can everyone use it, what makes it slow, how its shared link looks, and what happens when the server fails, is slow, sends nothing or says they are logged out. Use it when they ask you to fix those.',
     inputSchema: {},
   }, async () => {
     const all = readNote<PageCheckNote>(root, 'pagechecks') ?? {}
-    const names = { phone: 'Does it fit a phone?', access: 'Can everyone use it?', whatif: 'What if the server fails?', speed: 'Why does it feel slow?', share: 'How does the shared link look?' }
+    const names = PAGE_CHECKS
     const out = (Object.keys(names) as (keyof typeof names)[]).filter((k) => all[k]).map((k) => {
       const c = all[k]!
       return `${names[k]} Checked ${c.path} at ${c.at}.\n${c.findings.length ? c.findings.map((f) => `- ${f.what}${f.loc ? ` [${f.loc}]` : ''}: ${f.lines.join(' ')}`).join('\n') : 'Nothing found.'}`
     })
-    return text(out.length ? out.join('\n\n') : 'None of these checks has been run yet. Ask the person to press the WhatsThis button in the corner of their app and pick one under "More checks".')
+    return text(out.length ? out.join('\n\n') : 'None of these checks has been run yet. Ask the person to press the WhatsThis button in the corner of their app and pick one under "Check it before others use it".')
   })
 
   return server

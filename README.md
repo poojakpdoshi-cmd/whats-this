@@ -91,10 +91,10 @@ You asked your AI for one thing. What else changed? Press the **WhatsThis** butt
 
 - Anything that would save, order, delete or log out is not sent. WhatsThis answers it itself with "yes, done". This covers `fetch`, `XMLHttpRequest`, beacons, live messages (WebSocket), Next.js server actions and ordinary forms.
 - What your app keeps in the browser is a throwaway copy, and it can't leave the page, open tabs, show message boxes or use your clipboard.
-- Calls that only read (GET) are really made, except to addresses that sound like an action, such as `/api/delete` or `/logout`. If a GET in your app changes something and its address doesn't say so, that would really happen.
+- Calls that only read (GET) are really made, except to addresses that sound like an action, such as `/api/delete` or `/logout`. WhatsThis also reads your server code (Next.js routes, Express and the like): a press can't reach a GET that changes something there. If your server is in another project, it can't know, and that call would really happen.
 - The page is opened once or twice per part, like opening it in new tabs, so a visit counter will go up.
 
-What it can't see: mistakes in your server's own saving code (nothing real is sent there), things that only appear after a press, such as buttons inside a pop-up, and work done in web workers. It tries up to 30 parts of a page. If your app reads data with POST, list those paths so they're really sent: `whatsThis({ checkAllow: ['/api/search'] })`.
+What it can't see: mistakes in your server's own saving code (nothing real is sent there), things that take more than two presses to get to, and work done in web workers. It tries up to 30 parts of a page, and up to 10 more that only show up after a press, such as the buttons inside a pop-up. If your app reads data with POST, list those paths so they're really sent: `whatsThis({ checkAllow: ['/api/search'] })`.
 
 ### Undo, without git
 
@@ -127,6 +127,13 @@ Under **More tools** in the same panel:
 | **What went wrong?** | When your app crashes, the button turns red. One press explains the error in plain words, with the file, the line and a fix prompt. Typos that stop your code from loading too (Vite). |
 | **What did the last edit change?** | Your AI's last edit, file by file, without code: new and missing buttons, changed words, server calls that came or went. It warns when a field was renamed in one file and others still use the old name. |
 | **Is it ready to launch?** | One list from your code: keys in the code, `localhost` addresses, links to pages that don't exist, packages your project doesn't have (AI tools sometimes make them up), buttons that do nothing, filler text, starter titles, `console.log` lines, missing error messages. |
+| **Do all pages open?** | Opens every page of your app in a hidden copy, also the ones you're not looking at: blank pages, errors, failed server calls, links to pages that don't exist. |
+| **Do the forms cope?** | Sends each form empty, with odd input, twice and with a failing server. Nothing reaches your real server. |
+| **Who can get in?** | Database tables without rules (Supabase, Firebase), server addresses that change data without asking who it is, passwords checked in the browser, and a list of who can use what. |
+| **What could cost you money?** | Paid services in your code, and calls that never stop: loops, timers, one call for every letter typed. |
+| **Settings your app needs** | Every name your code reads from `.env`: what's missing, where to find it, and which ones can't work in the browser. Never the values. |
+| **Things to try yourself** | A checklist made for your app, with what should happen. It remembers your ticks. |
+| **Health report** | Everything on one page, as a file you can keep or send. No code and no `.env` values in it. |
 | **What if the server fails?** | How the page and each part cope with a server error, a slow server, an empty answer and a logged-out one. It finds "Paid. Thank you!" after a failed payment. |
 | **Does it fit a phone?** | What sticks out, is cut off or is too small to tap at 360 pixels wide, and a phone-size copy you can use. |
 | **Can everyone use it?** | Missing labels and descriptions, colors that are hard to read, buttons a keyboard can't reach. |
@@ -134,9 +141,19 @@ Under **More tools** in the same panel:
 | **How does the shared link look?** | The card people see when your link is shared on WhatsApp, X or Slack, and what's missing from it. |
 | **Earlier versions** | Your last edits in plain words. Go back to before any of them, and bring them in again one at a time. Without git. |
 | **What does it know about people?** | Which personal details your app asks for, where they are kept, and which outside services get something. It can ask your AI for a privacy page. |
+| **What can be thrown away?** | Files, functions, packages and pictures nothing uses, and files that are nearly the same (Header and HeaderNew). |
+| **README and notes for your AI** | A README and an `AGENTS.md`, made from your code. What the code can't tell stays a blank to fill in. |
 | **Words explained** | API, state, 404, `.env` and 26 more, in English, Hinglish or Hindi. |
 | **Map of your app** | Pages, the parts on them, their server calls and data. Copy it for your AI, or save it as Markdown. |
 | **Where is... the pay button?** | Type ordinary words, get the part of the page and its code. |
+
+![Every page of the app, with the broken ones first](docs/pages.png)
+
+"Do all pages open?" goes through up to 25 pages, as the person who is signed in. A page like `/product/:id` is opened only when a link on another page shows a real address, and pages that sound like signing out are left alone. "Do the forms cope?" tries up to five forms on the page you're on, not the ones inside a pop-up.
+
+![Who can get in](docs/who-can-get-in.png)
+
+"Who can get in?" reads code, SQL files and Firebase rules in your project folder. It tries nothing on your server and it can miss things, or warn about something you check in a way it doesn't know. For an app with payments or private data, ask someone who knows security as well.
 
 ![What if the server fails](docs/what-if.png)
 
@@ -147,6 +164,10 @@ Under **More tools** in the same panel:
 ![Changing a heading on the page](docs/change.png)
 
 Alt + click a part and press **Change the words or the look**. Type new words, or pick a size, color or corners if you use Tailwind, and it is saved in your source file. **Undo** takes back exactly that. It only changes words and class names that are written right in your code, checks that the file still reads as code first, never touches files outside your project, and stops if the code changed since you clicked. With `undo: false` it is off.
+
+### Ask your AI for a change
+
+Alt + click a part and press **Ask my AI for a change**. It says on which pages that part shows, so a small change doesn't surprise you somewhere else, and copies a message with your words, that warning, and only the lines of code behind the part.
 
 ### Hindi and Hinglish
 
@@ -160,6 +181,14 @@ npx whats-this map --out=MAP.md    # the map as a file
 npx whats-this where pay button    # find the code behind ordinary words
 npx whats-this changes             # what the last edit changed
 npx whats-this data                # what your app knows about people
+npx whats-this safe                # who can get in? (--strict fails a build on an open door)
+npx whats-this settings            # which .env settings it needs (--save makes .env.example, names only)
+npx whats-this money               # what could cost you money
+npx whats-this leftovers           # what nothing uses
+npx whats-this totry               # a checklist made for your app
+npx whats-this report              # the health report (--out=report.html)
+npx whats-this readme              # a README made from your code (--out=README.md)
+npx whats-this notes               # notes for your AI (--out=AGENTS.md)
 ```
 
 ## Plain-words explanations
@@ -194,7 +223,7 @@ If you already use Claude Code or Cursor, they can explain what you click, at no
 { "mcpServers": { "whats-this": { "command": "npx", "args": ["whats-this", "mcp"] } } }
 ```
 
-Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets twelve tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above), `whatsthis_break_check` (what the last check found), `whatsthis_error` (the last crash), `whatsthis_last_edit`, `whatsthis_launch_check`, `whatsthis_app_map`, `whatsthis_where_is`, `whatsthis_personal_data` and `whatsthis_page_checks` (what the phone, easy-to-use, speed, sharing and "What if?" checks found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
+Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets 17 tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above), `whatsthis_break_check` (what the last check found), `whatsthis_error` (the last crash), `whatsthis_last_edit`, `whatsthis_launch_check`, `whatsthis_app_map`, `whatsthis_where_is`, `whatsthis_personal_data`, `whatsthis_who_can_get_in`, `whatsthis_settings`, `whatsthis_costs`, `whatsthis_leftovers`, `whatsthis_what_uses_this` and `whatsthis_page_checks` (what the pages, forms, phone, easy-to-use, speed, sharing and "What if?" checks found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
 
 ## Works with how AI builders write apps
 

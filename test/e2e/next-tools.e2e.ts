@@ -35,6 +35,27 @@ describe.each([['16', 4330, []], ['14', 4331, ['next@14', 'react@18', 'react-dom
     await page.close()
   }, 60_000)
 
+  it('opens every page and tries the forms, without anything reaching the server', async () => {
+    const page = await open('/')
+    await ui(page, '.launch').click()
+    await ui(page, '.tools .tool').filter({ hasText: 'Do all pages open?' }).click()
+    await heading(page, /All \d pages open|things? to look at/)
+    const text = await ui(page, '.panel').innerText()
+    for (const p of ['/checkout', '/legacy', '/report', '/thanks']) expect(text).toContain(`The page ${p}`)
+    expect(text).not.toContain('blank page')
+    expect(text).not.toContain('causes an error')
+    await ui(page, '.panel .back').click()
+    await ui(page, '.tools .tool').filter({ hasText: 'Do the forms cope?' }).click()
+    await heading(page, /The forms cope well|things? to look at/)
+    const forms = await ui(page, '.panel').innerText()
+    if (process.env.WT_SHOTS) await page.screenshot({ path: `${process.env.WT_SHOTS}/next-${major}-forms.png` })
+    expect(forms).toContain('A form that says "Subscribe"')
+    expect(forms).toContain('It can be sent with nothing filled in.')
+    expect(forms).toContain('Pressed twice quickly, it is still sent once.')
+    expect(page.url()).toBe(next.url + '/')
+    await page.close()
+  }, 120_000)
+
   it('explains a crash with the right file and line', async () => {
     const page = await open('/report')
     await page.locator('button.empty').click()

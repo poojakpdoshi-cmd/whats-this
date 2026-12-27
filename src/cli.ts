@@ -17,6 +17,15 @@ const HELP = `WhatsThis: click anything in your app and learn the code behind it
                           Find the code behind ordinary words
   npx whats-this changes  What the last edit changed, in plain words
   npx whats-this data     What your app knows about people, where it is kept and who else gets it
+  npx whats-this safe     Who can get in? Database rules, server addresses, passwords (--strict fails a build)
+  npx whats-this settings Which settings (.env) your app needs, and what is missing (--save makes .env.example)
+  npx whats-this money    What could cost you money: paid services, and calls that run too often
+  npx whats-this leftovers
+                          Files, code and packages that nothing uses
+  npx whats-this totry    A list of things to try yourself, made for this app
+  npx whats-this report   Everything on one page (--out=report.html)
+  npx whats-this readme   A README made from your code (--out=README.md)
+  npx whats-this notes    Notes for your AI (--out=AGENTS.md)
   npx whats-this tokens src/App.tsx:20:5
                           How many tokens a fix prompt for that part takes, and what the whole files take
   npx whats-this mcp      Start the MCP server (your coding agent runs this)
@@ -70,6 +79,41 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (command === 'data') {
     const { dataReport, dataText } = await import('./privacy.js')
     console.log(dataText(dataReport(process.cwd()), process.cwd().split(/[\\/]/).pop()))
+    return 0
+  }
+  if (command === 'safe') {
+    const { safetyCheck, safetyText } = await import('./safety.js')
+    const r = safetyCheck(process.cwd())
+    console.log(safetyText(r))
+    return rest.includes('--strict') && r.items.some((i) => i.level === 'fix') ? 1 : 0
+  }
+  if (command === 'settings') {
+    const { envExample, settingsReport, settingsText } = await import('./settings.js')
+    const r = settingsReport(process.cwd())
+    console.log(settingsText(r))
+    if (!rest.includes('--save')) return 0
+    const { saveNew } = await import('./handover.js')
+    const problem = saveNew(process.cwd(), '.env.example', envExample(r))
+    console.log(`\n${problem ? '.env.example is there already, so it was left alone.' : 'Saved .env.example, with names only.'}`)
+    return problem ? 1 : 0
+  }
+  if (command === 'money') { const { moneyReport, moneyText } = await import('./money.js'); console.log(moneyText(moneyReport(process.cwd()))); return 0 }
+  if (command === 'leftovers') { const { leftovers, leftoverText } = await import('./leftovers.js'); console.log(leftoverText(leftovers(process.cwd()))); return 0 }
+  if (command === 'totry') { const { checklistText, thingsToTry } = await import('./checklist.js'); console.log(checklistText(thingsToTry(process.cwd()), process.cwd().split(/[\\/]/).pop())); return 0 }
+  if (command === 'readme' || command === 'notes') {
+    const { agentNotes, readmeText, saveNew } = await import('./handover.js')
+    const text = (command === 'readme' ? readmeText : agentNotes)(process.cwd())
+    const out = rest.find((a) => a.startsWith('--out='))?.slice(6)
+    if (!out) { console.log(text); return 0 }
+    const problem = saveNew(process.cwd(), out, text)
+    console.log(problem ?? `Saved ${out}.`)
+    return problem ? 1 : 0
+  }
+  if (command === 'report') {
+    const { healthReport } = await import('./report.js')
+    const out = rest.find((a) => a.startsWith('--out='))?.slice(6) ?? 'health-report.html'
+    if (existsSync(out) && !readFileSync(out, 'utf8').includes('<title>Health report: ')) { console.log(`${out} is there already and isn't a report, so it was left alone. Pick another name.`); return 1 }
+    writeFileSync(out, healthReport(process.cwd())); console.log(`Saved ${out}. Send it only to people you trust: it lists what is still open.`)
     return 0
   }
   if (command === 'where') {

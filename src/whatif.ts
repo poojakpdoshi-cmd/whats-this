@@ -173,7 +173,7 @@ export async function whatIfPage(options: CheckOptions, onStep: (text: string) =
   if (options.signal?.aborted) return { findings, skipped: 0 }
   onStep('Finding the parts that talk to a server...')
   const page = await checkPage(options)
-  const talk = page.parts.filter((p) => p.calls.length && !p.disabled)
+  const talk = page.parts.filter((p) => p.calls.length && !p.disabled && !p.via)
   for (const [i, p] of talk.slice(0, 6).entries()) {
     if (options.signal?.aborted) break
     onStep(`Trying ${nameOf(p)} (${i + 1} of ${Math.min(6, talk.length)})...`)

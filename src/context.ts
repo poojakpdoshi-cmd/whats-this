@@ -145,6 +145,10 @@ export interface Problem {
   live?: string[]
   /** What the last edit changed, as small diffs. */
   edit?: string
+  /** Not a problem but a wish: "make this button bigger". */
+  wish?: boolean
+  /** Where else this shows, so the AI looks there too. */
+  uses?: string[]
 }
 
 export interface FixContext { text: string; tokens: number; wholeTokens: number; files: string[] }
@@ -154,13 +158,14 @@ export function fixContext(root: string, trace: TraceResult | null, facts: Eleme
   const files = [...new Set([...(trace?.files ?? []), ...slice.files])]
   const steps = trace?.handlers.flatMap((h) => [`${h.event}:`, ...h.steps.map((s) => `${'  '.repeat(s.depth)}- ${s.text}`)]) ?? []
   const text = [
-    `Problem: ${p.problem || 'Something is wrong with this part of my app.'}`,
+    p.wish ? `What I want: ${p.problem || 'Suggest one small improvement for this part of my app, and ask me before you make it.'}` : `Problem: ${p.problem || 'Something is wrong with this part of my app.'}`,
     trace && facts ? `Where: ${facts.kind}${facts.label ? ` that says "${facts.label}"` : ''}, in ${trace.file} line ${trace.line}${facts.components.length ? ` (${facts.components.join(' > ')})` : ''}.` : '',
     p.live?.length ? ['What happened when it was used:', ...p.live.map((l) => (/^[-•]/.test(l) ? l : `- ${l}`))].join('\n') : '',
     !p.live?.length && steps.length ? ['What the code does:', ...steps].join('\n') : '',
+    p.uses?.length ? `Good to know: ${p.uses.join(' ')} If it should change here only, ask me first.` : '',
     p.edit ? ['It started after this edit ("-" is before, "+" is now):', '```diff', redactSecrets(p.edit).code, '```'].join('\n') : '',
     slice.code ? ['The code behind it, only the lines that matter:', '```tsx', slice.code, '```'].join('\n') : '',
-    `Fix only this, with the smallest change. Keep everything else${p.edit ? ', and what the edit was meant to do,' : ''} working. These lines should be enough, so open other files only if you really need them. Then tell me in simple words what you changed and how to check it.`,
+    `${p.wish ? 'Do only this' : 'Fix only this'}, with the smallest change. Keep everything else${p.edit ? ', and what the edit was meant to do,' : ''} working. These lines should be enough, so open other files only if you really need them. Then tell me in simple words what you changed and how to check it.`,
   ].filter(Boolean).join('\n\n')
   return { text, tokens: countTokens(text), wholeTokens: countTokens(wholeFiles(root, files)), files }
 }

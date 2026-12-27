@@ -4,6 +4,7 @@ import path from 'node:path'
 import ts from 'typescript'
 import { attrOf, attrText, elementsIn, isNext, lineIn, openFile, pagesOf, sourceFiles, wordsIn } from './project.js'
 import { looksSecret } from './secrets.js'
+import { safetyCheck } from './safety.js'
 import { packageNews } from './packages.js'
 import { riskChecks } from './explain.js'
 import { traceElement } from './trace.js'
@@ -107,6 +108,13 @@ export function launchCheck(root: string): LaunchItem[] {
       }
     }
   }
+
+  // The open doors, told in full under "Who can get in?".
+  for (const i of safetyCheck(root).items) if (i.level === 'fix') for (const p of i.places) add('fix', i.title, i.why, p.file, p.line, { loc: p.loc, note: p.note })
+
+  if (kind === 'router' && !pages.some((p) => /\*$/.test(p.route)) && !files.some((f) => /errorElement|ErrorBoundary/.test(openFile(root, f)?.sf.text ?? '') && /create\w*Router/.test(openFile(root, f)!.sf.text))) add('look', 'There is no "page not found"', 'Someone with an old or mistyped link sees an empty page. Add a page for every address that does not exist (path="*").', files.find((f) => /<Route\b|create\w*Router|useRoutes/.test(openFile(root, f)?.sf.text ?? '')) ?? pages[0].file, 1)
+  const entry = files.find((f) => /^src\/(main|index)\.[jt]sx?$/.test(f))
+  if (!next && entry && fs.existsSync(path.join(root, 'index.html')) && !files.some((f) => /componentDidCatch|getDerivedStateFromError|ErrorBoundary|errorElement/.test(openFile(root, f)?.sf.text ?? ''))) add('look', 'One mistake makes the whole page white', 'If any part fails, React takes everything off the screen. An "error boundary" around your app shows a friendly message instead.', entry, 1)
 
   const news = packageNews(root)
   for (const m of news.missing) {
