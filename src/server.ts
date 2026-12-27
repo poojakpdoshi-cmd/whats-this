@@ -16,7 +16,11 @@ import { dataReport, dataText } from './privacy.js'
 import { whereIs } from './search.js'
 import { describeEdit } from './changes.js'
 import { applyEdit, editable } from './edit.js'
-import { explainCrash, projectFile } from './crash.js'
+import { explainCrash, explainPasted, projectFile } from './crash.js'
+import { aboutFile, filesNamed } from './about.js'
+import { hiddenText, hide, readHidden } from './hidden.js'
+import { packageCheck } from './pkgcheck.js'
+import { todoHeadline, todoLine, todoPrompt, whatNext } from './todo.js'
 import { safetyCheck, safetyHeadline, changingGets } from './safety.js'
 import { envExample, settingLines, settingsHeadline, settingsReport } from './settings.js'
 import { moneyHeadline, moneyReport } from './money.js'
@@ -38,7 +42,7 @@ export interface HandlerContext {
   undo?: boolean
 }
 
-export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank' | 'launch' | 'map' | 'where' | 'changes' | 'editable' | 'edit' | 'crash' | 'pagecheck' | 'timeline' | 'data' | 'safety' | 'settings' | 'money' | 'leftovers' | 'handover' | 'totry' | 'health' | 'pages' | 'uses'
+export type EndpointName = 'trace' | 'config' | 'click' | 'tour' | 'explain' | 'status' | 'baseline' | 'report' | 'context' | 'undo' | 'blank' | 'launch' | 'map' | 'where' | 'changes' | 'editable' | 'edit' | 'crash' | 'pagecheck' | 'timeline' | 'data' | 'safety' | 'settings' | 'money' | 'leftovers' | 'handover' | 'totry' | 'health' | 'pages' | 'uses' | 'next' | 'hide' | 'pasted' | 'file' | 'package'
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void
 
 const MAX_BODY = 20_000
@@ -209,6 +213,14 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
     health: get(() => ({ html: healthReport(ctx.root()), name: path.basename(ctx.root()) })),
     // Every page there is, and the server addresses that must not be called for a try.
     pages: get(() => { const { kind, pages } = pagesOf(ctx.root()); return { kind, pages: pages.map((p) => ({ ...p, match: routePattern(p.route).source })), hold: changingGets(ctx.root()) } }),
+    // The three things that matter most, and what was fixed since the last look.
+    next: get(() => { const r = whatNext(ctx.root()); return { headline: todoHeadline(r), line: todoLine(r), ...r, prompt: todoPrompt(r.top), hidden: readHidden(ctx.root()) } }),
+    // "Not a problem": writes one line to .whats-this.json, or takes it out again.
+    hide: post((body, res) => { const ok = hide(ctx.root(), str(body?.key, 10), str(body?.what, 200), body?.back === true); send(res, ok ? 200 : 400, { ok, text: hiddenText(ctx.root()) }) }),
+    pasted: post((body, res) => (str(body?.text, 20_000).trim() ? send(res, 200, explainPasted(ctx.root(), str(body.text, 20_000))) : send(res, 400, { error: 'bad request' })), 60_000),
+    file: post((body, res) => { const asked = str(body?.name, 300); send(res, 200, { about: aboutFile(ctx.root(), asked), others: filesNamed(ctx.root(), asked).slice(1) }) }),
+    // Only the name goes to npm, and only when you ask.
+    package: post(async (body, res) => send(res, 200, await packageCheck(str(body?.name, 300)))),
     uses: post((body, res) => { const u = usesOf(ctx.root(), str(body?.loc, 300)); send(res, u ? 200 : 404, u ? { ...u, lines: usesLines(u) } : { error: 'not found' }) }),
     editable: post((body, res) => send(res, 200, editable(ctx.root(), str(body?.loc, 300), str(body?.shown, 1000)))),
     // Edit in place: writes to one source file, through the Undo history.
@@ -230,7 +242,7 @@ export function createHandlers(ctx: HandlerContext): Record<EndpointName, Handle
     pagecheck: post((body, res) => {
       const kind = str(body?.kind, 20)
       if (!/^(phone|access|whatif|speed|share|pages|forms)$/.test(kind)) return send(res, 400, { error: 'bad request' })
-      const findings = (Array.isArray(body?.findings) ? body.findings.slice(0, 40) : []).map((f: any) => ({ what: str(f?.what, 200), lines: strings(f?.lines, 6, 300), ...(f?.loc ? { loc: str(f.loc, 300) } : {}) }))
+      const findings = (Array.isArray(body?.findings) ? body.findings.slice(0, 40) : []).map((f: any) => ({ level: str(f?.level, 10), what: str(f?.what, 200), lines: strings(f?.lines, 6, 300), ...(f?.loc ? { loc: str(f.loc, 300) } : {}) }))
       const old = readNote<PageCheckNote>(ctx.root(), 'pagechecks') ?? {}
       saveNote<PageCheckNote>(ctx.root(), 'pagechecks', { ...old, [kind]: { path: str(body?.path, 300), findings, at: new Date().toISOString() } })
       send(res, 204)

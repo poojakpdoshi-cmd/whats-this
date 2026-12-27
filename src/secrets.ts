@@ -26,6 +26,19 @@ export function redactSecrets(code: string): { code: string; hidden: number } {
   return { code: out, hidden }
 }
 
+/** Surely a key, not just a name with "token" in it. For warnings: hiding too much is fine, crying wolf is not. */
+export function hasKey(code: string, sure = false): boolean {
+  if (PATTERNS.some(([re]) => { re.lastIndex = 0; const m = re.exec(code); re.lastIndex = 0; return !!m && !/x{6}|\.\.\.|example/i.test(m[0]) })) return true
+  if (!sure) for (const m of code.matchAll(ASSIGN)) {
+    const [, lead, , v] = m
+    if (/\$\{|\s|^https?:|^[./]|^(your|my|test|example|changeme|placeholder)/i.test(v) || !/\d/.test(v) || !/[a-z]/i.test(v)) continue
+    // "auth_token_v2" and "bulletproof-token" are names, not keys. "hunter2" as a password is one.
+    if (/^[a-z]+([_.:-][a-z]+)*([_.:-]?v?\d{1,2})?$/i.test(v) && !(/^pass/i.test(lead) && v.length >= 6)) continue
+    if (v.length >= (/^pass/i.test(lead) ? 6 : 12)) return true
+  }
+  return false
+}
+
 export function looksSecret(code: string): boolean {
   return redactSecrets(code).hidden > 0
 }

@@ -2,6 +2,7 @@
 import ts from 'typescript'
 import { elementsIn, lineIn, openFile, sourceFiles, attrOf } from './project.js'
 import { traceElement } from './trace.js'
+import { withoutHidden } from './hidden.js'
 import type { LaunchItem } from './audit.js'
 
 export interface PaidService { name: string; grows: string; places: { file: string; line: number }[] }
@@ -9,7 +10,7 @@ export interface MoneyReport { services: PaidService[]; items: LaunchItem[] }
 
 const PAID: [RegExp, string, string][] = [
   [/^(openai|@ai-sdk\/openai)$/, 'OpenAI', 'with every question and answer, by their length'], [/^(@anthropic-ai\/sdk|@ai-sdk\/anthropic)$/, 'Anthropic', 'with every question and answer, by their length'], [/^(@google\/gen|@ai-sdk\/google)/, 'Google Gemini', 'with every question and answer, by their length'],
-  [/^(replicate|@fal-ai\/|together-ai|groq-sdk|@mistralai\/)/, 'an AI service', 'with every run'], [/^(elevenlabs|@elevenlabs\/)/, 'ElevenLabs', 'with every letter that is read out'],
+  [/^@ai-sdk\/(gateway|groq|mistral|xai|deepseek|perplexity|cohere)/, 'an AI service', 'with every question and answer, by their length'], [/^(replicate|@fal-ai\/|together-ai|groq-sdk|@mistralai\/)/, 'an AI service', 'with every run'], [/^(elevenlabs|@elevenlabs\/)/, 'ElevenLabs', 'with every letter that is read out'],
   [/^(@supabase\/)/, 'Supabase', 'with stored data, downloads and sign-ins, above the free part'], [/^(firebase|firebase-admin|@firebase\/)/, 'Firebase', 'with every document that is read or written, above the free part'], [/^(mongodb|mongoose)$/, 'MongoDB', 'with stored data, if it runs in their cloud'],
   [/^(stripe|@stripe\/)/, 'Stripe', 'with every sale: they keep a part of it'], [/^(razorpay|react-razorpay)$/, 'Razorpay', 'with every sale: they keep a part of it'], [/^@clerk\//, 'Clerk', 'with the number of people who sign in, above the free part'],
   [/^(resend|@sendgrid\/|postmark|mailgun)/, 'an email service', 'with every mail, above the free part'], [/^twilio$/, 'Twilio', 'with every text and call'], [/^(@react-google-maps\/|@googlemaps\/|mapbox-gl|react-map-gl)/, 'a map service', 'with every map that is opened, above the free part'],
@@ -42,7 +43,8 @@ export function moneyReport(root: string): MoneyReport {
     const talks = (n: ts.Node) => { const t = n.getText(sf); return NETWORK.test(t) || [...callers].some((c) => new RegExp(`\\b${c}\\s*\\(|^${c}$`).test(t)) }
     const visit = (n: ts.Node) => {
       if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && !n.importClause?.isTypeOnly) {
-        const s = PAID.find(([re]) => re.test((n.moduleSpecifier as ts.StringLiteral).text))
+        const from = n.moduleSpecifier.text
+        const s = PAID.find(([re]) => re.test(from)) ?? (from === 'ai' && /\b(generate|stream)(Text|Object)\b/.test(n.getText(sf)) ? [/ai/, 'an AI service', 'with every question and answer, by their length'] as const : undefined)
         if (s) { const e = services.get(s[1]) ?? { name: s[1], grows: s[2], places: [] }; if (e.places.length < 10) e.places.push({ file: f, line: lineIn(file, n) }); services.set(s[1], e) }
       }
       if (ts.isCallExpression(n)) {
@@ -61,11 +63,11 @@ export function moneyReport(root: string): MoneyReport {
           }
         }
         // list.map(async (x) => fetch(...)): one call for each thing in the list.
-        if (ts.isPropertyAccessExpression(n.expression) && /^(map|forEach)$/.test(n.expression.name.text) && a && (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) && loops(a.body, sf, callers)) add('look', 'One call for every item in a list', 'A list of 100 makes 100 calls. Ask for all of them in one call, if the service can do that.', f, lineIn(file, n))
+        if (ts.isPropertyAccessExpression(n.expression) && /^(map|forEach)$/.test(n.expression.name.text) && a && (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) && !short(n.expression.expression.getText(sf), sf.text) && loops(a.body, sf, callers)) add('look', 'One call for every item in a list', 'A list of 100 makes 100 calls. Ask for all of them in one call, if the service can do that.', f, lineIn(file, n))
       }
       if ((ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isWhileStatement(n)) && loops(n.statement, sf, callers)) {
         // A retry loop and a stream that is read bit by bit are fine.
-        if (!/\b(attempt|retry|retries|reader\.read|chunk)\b/i.test(n.getText(sf))) add('look', 'One call for every item in a list', 'A list of 100 makes 100 calls. Ask for all of them in one call, if the service can do that.', f, lineIn(file, n))
+        if (!/\b(attempt|retry|retries|reader\.read|chunk)\b/i.test(n.getText(sf)) && !(ts.isForOfStatement(n) && short(n.expression.getText(sf), sf.text))) add('look', 'One call for every item in a list', 'A list of 100 makes 100 calls. Ask for all of them in one call, if the service can do that.', f, lineIn(file, n))
       }
       ts.forEachChild(n, visit)
     }
@@ -78,8 +80,11 @@ export function moneyReport(root: string): MoneyReport {
     }
   }
   const rank = { fix: 0, look: 1, tidy: 2 }
-  return { services: [...services.values()], items: [...items.values()].sort((a, b) => rank[a.level] - rank[b.level]) }
+  return { services: [...services.values()], items: withoutHidden(root, [...items.values()].sort((a, b) => rank[a.level] - rank[b.level])) }
 }
+
+/** Files people pick go up one by one, and a list that is written in the code doesn't grow. */
+const short = (list: string, text: string) => /files|attachments|uploads|images|photos/i.test(list) || (/^[\w]+$/.test(list) && new RegExp(`const ${list}\\b[^=\\n]*=\\s*\\[\\s*[^.\\s]`).test(text)) || /^\[/.test(list)
 
 /** A call made right there in the loop, not in a button drawn by it. */
 function loops(body: ts.Node, sf: ts.SourceFile, callers: Set<string>): boolean {

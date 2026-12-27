@@ -36,8 +36,36 @@ const RULES: [RegExp, (m: RegExpExecArray) => Say][] = [
   [/Unexpected token|Unexpected end of|Expected .+ but found|Unterminated|Expression expected|Expected ['"`,;)}>]/i, () => ({ title: 'There is a typo in the code', why: 'A sign like a bracket, quote or comma is missing or extra, so nothing after it can be read.', fix: 'Look at that line and the one above it. If your AI just changed it, Undo takes it back.' })],
 ]
 
+/** Messages from the terminal and from hosts like Vercel. Looked at first: they often hold words of the ones above. */
+const TERMINAL: [RegExp, (m: RegExpExecArray) => Say][] = [
+  [/EADDRINUSE[\s\S]*?:(\d{2,5})|Port (\d{2,5}) is (?:already )?in use/, (m) => ({ title: 'Your app is running already', why: `Something on your computer uses number ${m[1] ?? m[2]} (a "port") already. Most often it is your own app in another terminal window.`, fix: 'Close the other terminal window, or stop it there with Ctrl + C. Then start again.' })],
+  [/ERESOLVE|unable to resolve dependency tree|conflicting peer dependency/i, () => ({ title: 'Two packages don\'t fit together', why: 'One package wants an older or newer version of another one than you have. Nothing in your own code is wrong.', fix: 'Ask your AI for versions that fit together. "npm install --legacy-peer-deps" skips the check, but the packages may still not work together.' })],
+  [/Missing script:? "?([\w:-]+)|Unknown command: "?([\w:-]+)/i, (m) => ({ title: 'npm doesn\'t know that command', why: `There is no "${v(m[1] ?? m[2])}" in the "scripts" list of your package.json. Maybe you are in the wrong folder.`, fix: 'Go to the main folder of your project, the one with package.json in it, and try again.' })],
+  [/ENOENT[\s\S]*package\.json/, () => ({ title: 'You are in the wrong folder', why: 'npm looks for package.json and it isn\'t here.', fix: 'Go to the main folder of your project first, with "cd" and its name.' })],
+  [/(?:sh: \d*:? ?|command not found: ?|bash: )?["']?([\w-]+)["']?:? (?:command )?(?:not found|is not recognized as an internal)/i, (m) => ({ title: `Your computer doesn't know "${v(m[1])}"`, why: 'The packages of this project may not be installed yet, or that program isn\'t on this computer.', fix: 'Run "npm install" in the main folder of your project, then try again.' })],
+  [/EACCES|EPERM|permission denied/i, () => ({ title: 'Your computer said no', why: 'A file or folder is locked, open in another program, or belongs to someone else.', fix: 'Close your editor and other terminals, then try again. Don\'t use "sudo" with npm.' })],
+  [/heap out of memory/i, () => ({ title: 'It ran out of memory', why: 'Building your app needed more memory than it was allowed. Very big files or pictures in the code can cause it.', fix: 'Try once more. If it stays, ask your AI which file is so big.' })],
+  [/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|network timeout/, () => ({ title: 'No connection', why: 'Your computer or your host couldn\'t reach an address on the internet. The address may be misspelled, or the internet was gone for a moment.', fix: 'Try again. If it stays, check the address in the message.' })],
+  [/ECONNREFUSED[^\n]*?(?::(\d+))?/, (m) => ({ title: 'Nobody answers at that address', why: `${m[1] ? `Port ${m[1]} is closed. ` : ''}The server or the database your app calls isn't running, or on your live app it still points at your own computer.`, fix: 'Start it, or put the right address in your settings.' })],
+  [/row-level security policy(?: for table "([^"]+)")?/i, (m) => ({ title: 'Your database said no', why: `${m[1] ? `The table "${v(m[1])}"` : 'The table'} has a rule about who may add or change rows, and this person doesn't fit it. That is good for safety, but the rule for this case is missing.`, fix: 'Add a rule for the person the row belongs to. Don\'t switch the rules off.' })],
+  [/relation "([^"]+)" does not exist|table [`'"]?([\w.]+)[`'"]? does(?: not|n't) exist|Could not find the table '([^']+)'/i, (m) => ({ title: 'A table is missing in your database', why: `Your code asks for "${v(m[1] ?? m[2] ?? m[3])}", and it isn't there. The file that makes it may not have run yet, or not on your live database.`, fix: 'Run your database changes ("migrations") there too.', near: m[1] ?? m[2] })],
+  [/column "?([\w.]+)"? (?:of relation "?\w+"? )?does not exist|Could not find the '([^']+)' column/i, (m) => ({ title: 'A field is missing in your database', why: `Your code uses "${v(m[1] ?? m[2])}", but the table has no field with that name. The name differs, or a database change has not run yet.`, fix: 'Compare the name in the code with the one in the table.', near: (m[1] ?? m[2] ?? '').split('.').pop() })],
+  [/Environment variable not found: (\w+)|(?:Missing|Invalid) (?:required )?environment variables?:?\s*(\w+)?/i, (m) => ({ title: 'A setting is missing', why: `${m[1] ?? m[2] ? `"${v(m[1] ?? m[2])}"` : 'Something your app needs'} has no value here. Your .env file stays on your computer, so your live app doesn't have it.`, fix: 'Type it in at your host, under "Environment variables", and put your app online again. On your computer, add it to .env.local and start again.', near: m[1] ?? m[2] })],
+  [/supabaseUrl is required|supabaseKey is required|(?:Invalid|Incorrect|missing) (?:the )?API key|api[_ ]key client option must be set/i, () => ({ title: 'A key is missing or wrong', why: 'A service your app uses didn\'t get the right key. On a live app, that is nearly always a setting that was never typed in at the host.', fix: 'Check the setting in .env.local and at your host. Then start your app again, because it reads them only at the start.' })],
+  [/blocked by CORS policy|No 'Access-Control-Allow-Origin'/i, () => ({ title: 'The other server doesn\'t let your page in', why: 'Browsers ask a server first if your address may call it, and it didn\'t say yes.', fix: 'If it is your own server, add the address of your app there. If it isn\'t, call it from your server instead of from the page.' })],
+  [/JWT expired|token (?:has )?expired/i, () => ({ title: 'The sign-in ran out', why: 'People stay signed in for a limited time, and that time is over.', fix: 'Sign out and in again. If people see this often, ask your AI to renew the sign-in by itself.' })],
+  [/\b429\b|Too Many Requests|rate limit|insufficient_quota|exceeded your current quota/i, () => ({ title: 'Too many calls, or the credit is used up', why: 'The service has a limit on how often you may call it or on what you have paid for.', fix: 'Wait a little, or look at your account there. Then check that your code doesn\'t call it over and over.' })],
+  [/(use(?:State|Effect|Ref|Context|Router|Reducer|[A-Z]\w*))[^\n]{0,80}only works in (?:a )?Client Component|needs [`"']?(use\w+)[`"']?[^\n]*Client Component|createContext is not a function/, (m) => ({ title: 'A file must say that it runs in the browser', why: `It uses ${m[1] ?? m[2] ?? 'something'} that only works in the browser, but Next.js runs files on the server unless they say otherwise.`, fix: 'Put "use client" on the first line of that file.', near: m[1] ?? m[2] })],
+  [/useSearchParams\(\) should be wrapped in a suspense boundary(?: at page "([^"]+)")?/i, (m) => ({ title: 'A page can\'t be made ahead of time', why: `${m[1] ? `The page ${v(m[1])}` : 'A page'} reads something from the address, which isn't known yet while your app is being built.`, fix: 'Put <Suspense> around the part that uses useSearchParams.', near: 'useSearchParams' })],
+  [/\b(window|document|localStorage|sessionStorage|navigator) is not defined/, (m) => ({ title: 'Code for the browser ran on your server', why: `"${m[1]}" only exists in a browser. Your server gets the page ready first, and there it isn't.`, fix: `Use it inside a useEffect or after a click.`, near: m[1] })],
+  [/Property '([^']+)' does not exist on type/, (m) => ({ title: 'A name doesn\'t fit', why: `Your code uses "${v(m[1])}", but the description of that data has no such field. It is misspelled, or the description is out of date. This stops your app from being built, even if it runs on your computer.`, fix: 'Use the right name, or add the field to the description.', near: m[1] })],
+  [/Type '([^']+)' is not assignable to type '([^']+)'|Argument of type '([^']+)' is not assignable to parameter of type '([^']+)'/, (m) => ({ title: 'Two kinds of data don\'t fit', why: `Something is ${v(m[1] ?? m[3])}, but the code there wants ${v(m[2] ?? m[4])}. This stops your app from being built, even if it runs on your computer.`, fix: 'Ask your AI for a real fix. "any" or "@ts-ignore" only hides it.' })],
+  [/'([^']+)' is (?:declared but|defined but|assigned a value but)[^\n]*never/, (m) => ({ title: 'Something is never used', why: `"${v(m[1])}" is made but nothing uses it. Some projects stop the build for that.`, fix: 'Take it out.', near: m[1] })],
+  [/failed to push some refs|Updates were rejected/i, () => ({ title: 'GitHub has something you don\'t', why: 'Someone, or a tool like Lovable, changed the code on GitHub since you last got it.', fix: 'Get those changes first with "git pull", then push again. Don\'t use "--force": that throws them away.' })],
+]
+
 export function explainMessage(message: string): Say {
-  for (const [re, say] of RULES) { const m = re.exec(message); if (m) return say(m) }
+  for (const [re, say] of [...TERMINAL, ...RULES]) { const m = re.exec(message); if (m) return say(m) }
   return { title: 'Something in your app went wrong', why: `The message is: ${message.split('\n')[0].slice(0, 200)}`, fix: 'Copy the prompt below for your AI. It has the place and the lines around it.' }
 }
 
@@ -91,6 +119,32 @@ export function explainCrash(root: string, message: string, frames: Frame[]): Cr
   ].filter(Boolean).join('\n\n')
   return { title: say.title, why: say.why, fix: say.fix, ...(at ? { ...at, code } : {}), prompt, tokens: countTokens(prompt), wholeTokens: countTokens(wholeFiles(root, [...new Set([...files, ...slice.files])])), files: [...new Set([...files, ...slice.files])] }
 }
+
+/** The places a log names: "./app/page.tsx:12:5", "src/x.tsx(12,5): error", "at pay (/home/me/app/src/x.tsx:12:5)". */
+function framesIn(root: string, log: string): Frame[] {
+  const out: Frame[] = []
+  for (const m of log.matchAll(/(?:at (?:async )?([\w.$<>]+) \()?((?:file:\/\/)?[\w@./\\:~\[\]()-]*?[\w\])-]+\.[cm]?[jt]sx?)[:(](\d+)[:,](\d+)/g)) {
+    // On another computer the folders in front differ: try the end of the path.
+    const parts = m[2].replace(/\\/g, '/').split('/')
+    const file = parts.map((_, i) => parts.slice(i).join('/')).map((f) => projectFile(root, f)).find((f) => f && !f.includes('node_modules') && safeProjectPath(root, f) && openFile(root, f))
+    if (file) out.push({ fn: m[1] ?? '', file, line: Number(m[3]), column: Number(m[4]), exact: true })
+  }
+  return out.slice(0, 20)
+}
+
+/** A whole log, pasted. The first line that means something is usually the cause, the rest follows from it. */
+export function explainPasted(root: string, log: string): CrashExplained & { said: string } {
+  const text = log.replace(/\u001b\[[\d;]*[A-Za-z]/g, '').replace(/\r/g, '').slice(0, 20_000)
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  const known = (l: string) => [...TERMINAL, ...RULES].some(([re]) => re.test(l))
+  // "Failed to compile" and exit codes only say that it failed.
+  const empty = /^(npm (err!|error) (code|errno|path|a complete log)|failed to compile|error: command .* exited|command failed|at )/i
+  const i = Math.max(0, [lines.findIndex((l) => !empty.test(l) && known(l)), lines.findIndex((l) => !empty.test(l) && /\b(error|failed|cannot|can't|unable|invalid|missing)\b/i.test(l))].find((x) => x >= 0) ?? 0)
+  const whole = known(lines[i] ?? '') ? lines[i] : known(text) ? text : lines[i] ?? text
+  const out = explainCrash(root, whole, framesIn(root, text))
+  return { ...out, said: redactSecrets((lines[i] ?? '').slice(0, 200)).code }
+}
+export const pastedText = (c: CrashExplained & { said: string }) => [c.title + '.', `  ${c.why}`, `  What helps: ${c.fix}`, ...(c.file ? [`  Where: ${c.file}, line ${c.line}`, ...(c.code ? ['', c.code] : [])] : []), '', 'A message for your AI: add --prompt'].join('\n')
 
 /** "/home/me/app/src/App.tsx" or "./app/page.tsx" -> "src/App.tsx" */
 export function projectFile(root: string, raw: string): string {

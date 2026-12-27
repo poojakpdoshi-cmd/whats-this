@@ -12,6 +12,7 @@ export interface MoreHelpers {
   count: (list: PageFinding[], none: string) => string
   failed: (title: string) => void
   state: Record<string, string>
+  hideInto: (li: HTMLElement, item: any) => void
 }
 
 export const MORE_CSS = `
@@ -48,6 +49,7 @@ export function makeMore(d: ToolsDeps, h: MoreHelpers) {
       for (const p of i.places.slice(0, 5)) li.append(el('span', 'muted line', `${p.file}, line ${p.line}${p.note ? ` (${p.note})` : ''}`))
       if (i.places.length > 5) li.append(el('span', 'muted line', `and ${i.places.length - 5} more`))
       li.append(h.copyText('Copy a fix prompt', () => i.prompt))
+      h.hideInto(li, i)
       ul.append(li)
     }
     return ul

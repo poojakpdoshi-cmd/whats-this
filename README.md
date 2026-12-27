@@ -77,6 +77,18 @@ Press **Do it for real and watch** in the card and WhatsThis really clicks it, t
 
 It catches server calls (`fetch` and `XMLHttpRequest`, so axios too), which parts of the screen changed, page address changes and errors, with plain words for server answers like 401 ("said you need to log in") or 500 ("had an error on its side"). It never reads what was sent or received, and it hides the values in addresses (`/api/orders?id=…`). This is a real click, so it may save data or call your server, and the card says so.
 
+## What should I do next?
+
+![The three things that matter most, with fix prompts](docs/what-next.png)
+
+Too many tools to choose from? Press the **WhatsThis** button in the corner, then **What should I do next?**. It runs the checks that read your code, adds what the checks in your browser found, and shows the three things that matter most. Copy one fix prompt, or all three as one message that has your AI do them one at a time.
+
+- **I fixed something. Look again** says what is really gone since last time.
+- **Not a problem** hides a finding you looked at and are fine with, in every check, in the terminal and for your coding agent. It is kept in `.whats-this.json` in your project, and you can bring it back.
+- Not sure which tool you need? Type it in **Find something**: "my app is slow", "share on whatsapp", "undo". The same box still finds the code behind "pay button".
+
+In the terminal: `npx whats-this next`, and `npx whats-this help slow`.
+
 ## Did the AI break something?
 
 You asked your AI for one thing. What else changed? Press the **WhatsThis** button in the corner of your app (or Alt + Shift + B).
@@ -125,6 +137,9 @@ Under **More tools** in the same panel:
 | Tool | What it tells you |
 | --- | --- |
 | **What went wrong?** | When your app crashes, the button turns red. One press explains the error in plain words, with the file, the line and a fix prompt. Typos that stop your code from loading too (Vite). |
+| **Explain an error** | Paste a message from the terminal, or a whole log from Vercel or Netlify. It finds the line that matters and says what it means, what helps, and which of your files it is about. |
+| **What is this file?** | Your AI says "I changed useAuth.ts". This says what that file is for, which pages use it, and if you can delete it. It knows `package.json`, `.gitignore`, `node_modules` and the like as well. |
+| **Is this package real?** | Before you install what your AI suggests: does it exist, do people use it, is it brand new, or is its name a trick on a well-known one? Only the name is sent, to npm. |
 | **What did the last edit change?** | Your AI's last edit, file by file, without code: new and missing buttons, changed words, server calls that came or went. It warns when a field was renamed in one file and others still use the old name. |
 | **Is it ready to launch?** | One list from your code: keys in the code, `localhost` addresses, links to pages that don't exist, packages your project doesn't have (AI tools sometimes make them up), buttons that do nothing, filler text, starter titles, `console.log` lines, missing error messages. |
 | **Do all pages open?** | Opens every page of your app in a hidden copy, also the ones you're not looking at: blank pages, errors, failed server calls, links to pages that don't exist. |
@@ -159,6 +174,8 @@ Under **More tools** in the same panel:
 
 "What if?" is acted out in the same hidden copy as Break check: your real server is never told that anything is wrong, and nothing is saved, ordered or deleted. It tries the page itself and up to six parts. In Next.js, data that your server puts into the page before it arrives can't be tried this way. The launch check reads code, so it can't see how your server is set up. Treat all of these as help, not as a guarantee.
 
+To keep wrong warnings out, the checks that read code were tried on eleven public React and Next.js apps (their code was only read, not run), and what they got wrong there is now in the tests.
+
 ### Change words and looks on the page
 
 ![Changing a heading on the page](docs/change.png)
@@ -176,6 +193,12 @@ Pick **हिन्दी** or **Hinglish** at the bottom of the panel. Cards, s
 ### In the terminal
 
 ```sh
+npx whats-this next                # the three things that matter most (--prompt: one message for your AI)
+npx whats-this help slow           # find the right command with your own words
+npx whats-this error "..."         # explain an error (or: npm run build 2>&1 | npx whats-this error)
+npx whats-this file useAuth        # what is this file, and can I delete it?
+npx whats-this package some-name   # is this package real?
+npx whats-this hidden              # what you marked as "not a problem"
 npx whats-this check               # is it ready to launch? (--strict fails a build when something must be fixed)
 npx whats-this map --out=MAP.md    # the map as a file
 npx whats-this where pay button    # find the code behind ordinary words
@@ -223,7 +246,7 @@ If you already use Claude Code or Cursor, they can explain what you click, at no
 { "mcpServers": { "whats-this": { "command": "npx", "args": ["whats-this", "mcp"] } } }
 ```
 
-Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets 17 tools: `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above), `whatsthis_break_check` (what the last check found), `whatsthis_error` (the last crash), `whatsthis_last_edit`, `whatsthis_launch_check`, `whatsthis_app_map`, `whatsthis_where_is`, `whatsthis_personal_data`, `whatsthis_who_can_get_in`, `whatsthis_settings`, `whatsthis_costs`, `whatsthis_leftovers`, `whatsthis_what_uses_this` and `whatsthis_page_checks` (what the pages, forms, phone, easy-to-use, speed, sharing and "What if?" checks found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
+Then Alt + click something in your app and ask your agent "what does the thing I just clicked do?". It gets 20 tools: `whatsthis_next` (the three things that matter most), `whatsthis_about_file`, `whatsthis_check_package`, `whatsthis_last_click`, `whatsthis_recent_clicks`, `whatsthis_explain`, `whatsthis_problem` (what you last reported as wrong, as the small message above), `whatsthis_break_check` (what the last check found), `whatsthis_error` (the last crash), `whatsthis_last_edit`, `whatsthis_launch_check`, `whatsthis_app_map`, `whatsthis_where_is`, `whatsthis_personal_data`, `whatsthis_who_can_get_in`, `whatsthis_settings`, `whatsthis_costs`, `whatsthis_leftovers`, `whatsthis_what_uses_this` and `whatsthis_page_checks` (what the pages, forms, phone, easy-to-use, speed, sharing and "What if?" checks found). WhatsThis remembers your last 10 clicks in `node_modules/.cache/whats-this/` (locations and labels only). That folder also holds the remembered pages and the old versions of your files for Undo.
 
 ## Works with how AI builders write apps
 
@@ -233,6 +256,7 @@ Tested on a shop with TypeScript, React Router, a shadcn-style `ui/button`, a ca
 - `const { addItem } = useCart()`, `useContext(...)`, `useCallback(...)` and zustand stores (`useStore((s) => s.toggle)`) are followed into the file that defines them.
 - A submit button with no `onClick` of its own explains what its form does. Router links say which page they open.
 - "Drawn by" lists only your own components, not the router's internals.
+- Pages are found in Next.js, in React Router (`<Route>`, `createBrowserRouter`, lazy pages, `app/routes.ts`) and in TanStack Router.
 - Real shadcn/ui and Radix: `asChild` buttons, `DialogTrigger` and `DialogClose` ("It opens a pop-up window."), buttons inside a Radix dialog, with Tailwind v4. Alt + click never opens or closes anything, even for menus that react to the press instead of the click.
 
 Turn component tagging off with `whatsThis({ components: false })` if a component of yours complains about an unknown `data-wt-loc` prop.

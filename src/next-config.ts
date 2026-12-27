@@ -37,7 +37,7 @@ export function hostAllowed(host: string | undefined, extra: string[] = []): boo
   return extra.some((e) => (/^\*\*?\./.test(e) ? name.endsWith(e.replace(/^\*+/, '')) : name === e))
 }
 
-const CLIENT_FILES = new Set(['overlay.js', 'recorder.js', 'loc.js', 'check.js', 'compare.js', 'panel.js', 'tools.js', 'access.js', 'phone.js', 'whatif.js', 'crashwatch.js', 'i18n.js', 'speed.js', 'share.js', 'words.js', 'more.js', 'pagecheck.js', 'forms.js'])
+const CLIENT_FILES = new Set(['overlay.js', 'recorder.js', 'loc.js', 'check.js', 'compare.js', 'panel.js', 'tools.js', 'access.js', 'phone.js', 'whatif.js', 'crashwatch.js', 'i18n.js', 'speed.js', 'share.js', 'words.js', 'more.js', 'start.js', 'finder.js', 'pagecheck.js', 'forms.js'])
 
 const clientScript = (settings: unknown) => `import { mountOverlay } from './overlay.js'
 // Wait until React has taken over the page, so it never finds something it didn't draw.

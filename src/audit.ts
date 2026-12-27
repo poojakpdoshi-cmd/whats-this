@@ -2,8 +2,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
-import { attrOf, attrText, elementsIn, isNext, lineIn, openFile, pagesOf, sourceFiles, wordsIn } from './project.js'
-import { looksSecret } from './secrets.js'
+import { attrOf, attrText, elementsIn, isNext, lineIn, onServerSide, openFile, pagesOf, sourceFiles, wordsIn } from './project.js'
+import { withoutHidden } from './hidden.js'
+import { hasKey } from './secrets.js'
 import { safetyCheck } from './safety.js'
 import { packageNews } from './packages.js'
 import { riskChecks } from './explain.js'
@@ -14,7 +15,7 @@ export interface LaunchItem {
   level: 'fix' | 'look' | 'tidy'
   title: string
   why: string
-  places: { file: string; line: number; loc?: string; note?: string }[]
+  places: { file: string; line: number; loc?: string; note?: string; /** To hide it: "Not a problem". */ key?: string }[]
 }
 
 const read = (root: string, f: string) => { try { return fs.readFileSync(path.join(root, f), 'utf8') } catch { return '' } }
@@ -28,7 +29,7 @@ export function launchCheck(root: string): LaunchItem[] {
     items.set(title, item)
   }
   const files = sourceFiles(root)
-  const { kind, pages } = pagesOf(root, files)
+  const { kind, pages, partial } = pagesOf(root, files)
   const routes = pages.map((p) => routePattern(p.route))
   const publicFile = (p: string) => fs.existsSync(path.join(root, 'public', p)) || fs.existsSync(path.join(root, p))
   const everyId = new Set<string>()
@@ -42,24 +43,30 @@ export function launchCheck(root: string): LaunchItem[] {
     const text = file.sf.text
     const lines = text.split('\n')
     const isUi = /(^|\/)ui\//.test(f)
-    const onServer = next && (/(^|\/)(route|middleware|proxy)\.[jt]s$|(^|\/)pages\/api\//.test(f) || /^\s*['"]use server['"]/.test(text)) || /^(server|api|functions|supabase|scripts|prisma)\//.test(f)
+    const onServer = onServerSide(f, text, next)
+    // Run by you, on your own computer.
+    const script = /^(scripts|bin)\/|(^|\/)(seed|migrate)\.[jt]s$|(^|\/)db\/(seed|migrate|setup|reset)\w*\.[jt]s$/.test(f)
 
-    if (looksSecret(text)) lines.forEach((l, i) => {
+    if (hasKey(text, script)) lines.forEach((l, i) => {
       // form labels like password: 'Password' are not secrets
-      if (looksSecret(l) && !/:\s*['"`][A-Za-z ,.!?]{0,40}['"`]/.test(l)) add('fix', 'A key or password is written in your code', onServer ? 'Anyone who sees this code, for example on GitHub, can use it. Move it to a .env.local file and make a new key.' : 'Everyone who opens your app can read it. Move it to your server and make a new key.', f, i + 1)
+      if (hasKey(l, script) && !/:\s*['"`][A-Za-z ,.!?]{0,40}['"`]/.test(l)) add('fix', 'A key or password is written in your code', onServer ? 'Anyone who sees this code, for example on GitHub, can use it. Move it to a .env.local file and make a new key.' : 'Everyone who opens your app can read it. Move it to your server and make a new key.', f, i + 1)
     })
     lines.forEach((l, i) => {
       if (/^\s*(\/\/|\*|\/\*)/.test(l)) return
       const pub = /\b(?:VITE|NEXT_PUBLIC|REACT_APP)_\w*(SECRET|PRIVATE|SERVICE_ROLE|PASSWORD|OPENAI|ANTHROPIC|STRIPE_SK)\w*/.exec(l)
       if (pub) add('fix', 'A secret setting is sent to every browser', 'Settings that start with VITE_ or NEXT_PUBLIC_ are put into the page, where anyone can read them. Use a name without that start, on your server only.', f, i + 1, { note: pub[0] })
-      if (/['"`]https?:\/\/(localhost|127\.0\.0\.1)[:/'"`]/.test(l) && !/process\.env|import\.meta\.env|NODE_ENV/.test(l)) add('fix', 'An address only works on your computer', '"localhost" means "this computer", so for everyone else this call fails. Use your real address, or a path like /api/orders.', f, i + 1)
     })
     const logs: number[] = []
     const visit = (n: ts.Node) => {
+      if (!script && (ts.isStringLiteralLike(n) || ts.isTemplateHead(n)) && /^https?:\/\/(localhost|127\.0\.0\.1)([:/]|$)/.test(n.text)) {
+        const use = localUse(n, file.sf)
+        if (use === 'only') add('fix', 'An address only works on your computer', '"localhost" means "this computer", so for everyone else this call fails. Use your real address, or a path like /api/orders.', f, lineIn(file, n))
+        if (use === 'cors') add('look', 'Your server only lets in your own computer', 'This line names who may call your server, and it says "localhost". Your live app gets turned away until you add its address too.', f, lineIn(file, n))
+      }
       if (ts.isCallExpression(n) && /^console\.(log|debug|table)$/.test(n.expression.getText(file.sf))) {
         const said = n.arguments.map((a) => a.getText(file.sf)).join(' ')
         if (!onServer && /\b(password|token|secret|apiKey|session)\b/i.test(said.replace(/(['"`]).*?\1/g, ''))) add('fix', 'Private data is printed in the browser', 'Anyone at that computer can read it in the browser tools. Take the line out.', f, lineIn(file, n))
-        else logs.push(lineIn(file, n))
+        else if (!onServer && !onlyWhileBuilding(n, file.sf)) logs.push(lineIn(file, n))
       }
       if (ts.isDebuggerStatement(n)) add('fix', 'A pause for testing is still in the code', '"debugger" freezes the page when the browser tools are open. Take it out.', f, lineIn(file, n))
       if (ts.isJsxText(n) || (ts.isStringLiteral(n) && (ts.isJsxAttribute(n.parent) || ts.isJsxExpression(n.parent)))) {
@@ -84,15 +91,15 @@ export function launchCheck(root: string): LaunchItem[] {
         const does = !!attrOf(el, 'onClick') || spread
         if (to !== null && (/^#?$/.test(to) || /^javascript:/.test(to)) && !does) add('look', 'A link goes nowhere', 'People will tap it and nothing happens. Give it a real page, or take it out.', f, line, { loc, note })
         else if (to && /^#./.test(to) && kind !== 'router' && !everyId.has(to.slice(1)) && to !== '#top' && !does) add('look', 'A link points to a spot that isn\'t there', 'Nothing on the page has that name, so the link does not scroll anywhere.', f, line, { loc, note: to })
-        else if (to && /^\/(?!\/)/.test(to) && kind !== 'single') {
+        else if (to && /^\/(?!\/)/.test(to) && kind !== 'single' && !partial) {
           const p = to.split(/[?#]/)[0].replace(/(.)\/$/, '$1')
           if (!routes.some((r) => r.test(p)) && !publicFile(p) && !/^\/(api|_next)\//.test(p) && !rewritten(root, p)) add('fix', 'A link opens a page that doesn\'t exist', 'People land on "page not found". Make the page, or change the link.', f, line, { loc, note: to })
         }
       }
       if (/^button$/.test(name) && !spread && !attrOf(el, 'asChild') && !attrOf(el, 'disabled') && attrText(el, 'type') !== 'reset') {
         const t = traceElement(root, loc)
-        const events = el.attributes.properties.some((a) => ts.isJsxAttribute(a) && /^(on[A-Z]|formAction|popover[Tt]arget|commandfor|form$|command|ref$)/.test(a.name.getText(file.sf)))
-        if (t && !t.handlers.length && !events && !insideWired(el, file.sf)) add('look', 'A button does nothing', 'No code runs when people press it. Ask your AI to connect it, or take it out.', f, line, { loc, note })
+        const events = el.attributes.properties.some((a) => ts.isJsxAttribute(a) && /^(on[A-Z]|formAction|popover[Tt]arget|commandfor|form$|command|ref$|render$|component$|as$|href$|to$)/.test(a.name.getText(file.sf)))
+        if (t && !t.handlers.length && !events && !insideWired(el, file.sf) && !sendsForm(el, file.sf)) add('look', 'A button does nothing', 'No code runs when people press it. Ask your AI to connect it, or take it out.', f, line, { loc, note })
       }
       if (/^(img|image)$/.test(name) && !spread && !attrOf(el, 'alt')) add('tidy', 'A picture has no description', 'People who can\'t see it, and search engines, get nothing. Add alt="what the picture shows".', f, line, { loc })
       if ((/^(button|form|a|link)$/.test(name) && tag !== 'link') || attrOf(el, 'onClick') || attrOf(el, 'onSubmit')) {
@@ -102,6 +109,8 @@ export function launchCheck(root: string): LaunchItem[] {
         if (t && steps.length && !t.handlers.every((h) => /sends the form$/.test(h.event))) for (const r of riskChecks(root, t)) {
           if (/said yes/.test(r) && !steps.some((s) => s.kind === 'network')) continue
           if (/secret key|password seems/.test(r)) continue // said above, with its line
+          // A menu or a question closes on the first tap, so there is no second one.
+          if (/tap it again/.test(r) && /Item$|AlertDialogAction$|Close$|Option$/.test(tag)) continue
           const [title, level] = RISK_TITLES.find(([re]) => re.test(r))?.slice(1) as [string, LaunchItem['level']] ?? [null, null]
           if (title) add(level, title, r, f, line, { loc, note })
         }
@@ -112,9 +121,9 @@ export function launchCheck(root: string): LaunchItem[] {
   // The open doors, told in full under "Who can get in?".
   for (const i of safetyCheck(root).items) if (i.level === 'fix') for (const p of i.places) add('fix', i.title, i.why, p.file, p.line, { loc: p.loc, note: p.note })
 
-  if (kind === 'router' && !pages.some((p) => /\*$/.test(p.route)) && !files.some((f) => /errorElement|ErrorBoundary/.test(openFile(root, f)?.sf.text ?? '') && /create\w*Router/.test(openFile(root, f)!.sf.text))) add('look', 'There is no "page not found"', 'Someone with an old or mistyped link sees an empty page. Add a page for every address that does not exist (path="*").', files.find((f) => /<Route\b|create\w*Router|useRoutes/.test(openFile(root, f)?.sf.text ?? '')) ?? pages[0].file, 1)
+  if (kind === 'router' && !partial && !pages.some((p) => /\*$/.test(p.route)) && !files.some((f) => /[nN]otFoundComponent/.test(openFile(root, f)?.sf.text ?? '')) && !files.some((f) => /errorElement|ErrorBoundary/.test(openFile(root, f)?.sf.text ?? '') && /create\w*Router/.test(openFile(root, f)!.sf.text))) add('look', 'There is no "page not found"', 'Someone with an old or mistyped link sees an empty page. Add a page for every address that does not exist (path="*").', files.find((f) => /<Route\b|create\w*Router|useRoutes/.test(openFile(root, f)?.sf.text ?? '')) ?? pages[0].file, 1)
   const entry = files.find((f) => /^src\/(main|index)\.[jt]sx?$/.test(f))
-  if (!next && entry && fs.existsSync(path.join(root, 'index.html')) && !files.some((f) => /componentDidCatch|getDerivedStateFromError|ErrorBoundary|errorElement/.test(openFile(root, f)?.sf.text ?? ''))) add('look', 'One mistake makes the whole page white', 'If any part fails, React takes everything off the screen. An "error boundary" around your app shows a friendly message instead.', entry, 1)
+  if (!next && entry && fs.existsSync(path.join(root, 'index.html')) && !files.some((f) => /componentDidCatch|getDerivedStateFromError|ErrorBoundary|errorElement|[eE]rrorComponent/.test(openFile(root, f)?.sf.text ?? ''))) add('look', 'One mistake makes the whole page white', 'If any part fails, React takes everything off the screen. An "error boundary" around your app shows a friendly message instead.', entry, 1)
 
   const news = packageNews(root)
   for (const m of news.missing) {
@@ -143,11 +152,42 @@ export function launchCheck(root: string): LaunchItem[] {
   }
   const ignored = read(root, '.gitignore').split(/\r?\n/).map((l) => l.trim().replace(/^\//, ''))
   for (const f of ['.env', '.env.local', '.env.production']) {
-    if (!fs.existsSync(path.join(root, f)) || !/(KEY|SECRET|TOKEN|PASSWORD|DATABASE_URL)\w*\s*=\s*\S/i.test(read(root, f))) continue
+    if (!fs.existsSync(path.join(root, f)) || !holdsSecrets(read(root, f))) continue
     if (!ignored.some((l) => l === f || l === '.env*' || l === '.env.*' && f !== '.env' || l === '*.local' && f.endsWith('.local'))) add('fix', 'Your secrets file could be shared by accident', `Git doesn't ignore ${f}, so it goes along when you put your code online. Add it to .gitignore.`, f, 1)
   }
   const rank = { fix: 0, look: 1, tidy: 2 }
-  return [...items.values()].sort((a, b) => rank[a.level] - rank[b.level])
+  return withoutHidden(root, [...items.values()].sort((a, b) => rank[a.level] - rank[b.level]))
+}
+
+/** KEY=..., but not VITE_TOKEN_NAME=... (that one is in the page anyway). */
+const holdsSecrets = (env: string) => env.split('\n').some((l) => { const m = /^\s*(?:export\s+)?(\w+)\s*=\s*["']?([^"'\s#]+)/.exec(l); return !!m && !/^(VITE|NEXT_PUBLIC|REACT_APP)_/.test(m[1]) && /(KEY|SECRET|TOKEN|PASSWORD|DATABASE_URL|_DSN)$/.test(m[1]) && !/^(your|xxx|changeme|example)/i.test(m[2]) })
+
+const WHILE_BUILDING = /NODE_ENV|import\.meta\.env\.(DEV|PROD|MODE)|\b(__DEV__|isDev\w*|isLocal\w*|debug)\b/i
+/** Inside if (import.meta.env.DEV) or the like, so visitors never get there. */
+function onlyWhileBuilding(n: ts.Node, sf: ts.SourceFile): boolean {
+  for (let up = n.parent; up; up = up.parent) {
+    if (ts.isIfStatement(up) && WHILE_BUILDING.test(up.expression.getText(sf))) return true
+    if (ts.isConditionalExpression(up) && WHILE_BUILDING.test(up.condition.getText(sf))) return true
+    if (ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && WHILE_BUILDING.test(up.left.getText(sf))) return true
+  }
+  return false
+}
+
+/** An address on this computer: the only one there is, the one to fall back on, or the one your server lets in. */
+function localUse(n: ts.Node, sf: ts.SourceFile): 'only' | 'spare' | 'cors' {
+  if (onlyWhileBuilding(n, sf)) return 'spare'
+  // "LOCAL" next to a real address is one of two. All by itself it is what your app uses.
+  const other = /https?:\/\/(?!localhost|127\.)[\w.-]+\.\w|process\.env|import\.meta\.env/.test(sf.text)
+  for (let up = n.parent, i = 0; up && i < 8; up = up.parent, i++) {
+    // process.env.URL || 'http://localhost:3000', and z.string().default('http://localhost:3000')
+    if (ts.isBinaryExpression(up) && /^(\|\||\?\?|[!=]==?)$/.test(up.operatorToken.getText(sf))) return 'spare'
+    if (ts.isConditionalExpression(up)) return 'spare'
+    if (ts.isCallExpression(up)) { const name = up.expression.getText(sf); if (/(\.|^)(default|includes|startsWith|replace|log|info|warn|test)$/.test(name)) return 'spare'; if (/^cors$/.test(name)) return 'cors' }
+    if (ts.isPropertyAssignment(up)) { const name = up.name.getText(sf); if (/^(origin|origins|allowedOrigins)$/.test(name)) return 'cors'; if (other && /dev|local|test|default|fallback/i.test(name)) return 'spare' }
+    if (ts.isVariableDeclaration(up)) { const name = up.name.getText(sf); if (/origins?$/i.test(name)) return 'cors'; if (other && /dev|local|test|default|fallback/i.test(name)) return 'spare' }
+    if (ts.isStatement(up)) break
+  }
+  return 'only'
 }
 
 const RISK_TITLES: [RegExp, string, LaunchItem['level']][] = [
@@ -160,6 +200,8 @@ const RISK_TITLES: [RegExp, string, LaunchItem['level']][] = [
 
 /** "/product/[id]" and "/product/:id" both match "/product/5". */
 export function routePattern(route: string): RegExp {
+  // "/(home|about)?" is written as a pattern already.
+  if (/\([^)]*\)/.test(route)) try { return new RegExp(`^${route.replace(/:\w+/g, '[^/]+').replace(/\*$/, '.*')}/?$`, 'i') } catch { /* read it as plain text */ }
   const parts = route.split('/').filter(Boolean).map((s) =>
     /^\[\[\.\.\..+\]\]$/.test(s) ? '(?:/.*)?' : /^\[\.\.\..+\]$/.test(s) ? '/.+' : s === '*' ? '(?:/.*)?' : /^\[.+\]$/.test(s) || /^:.+[^?]$|^:.$/.test(s) ? '/[^/]+' : /^:.+\?$/.test(s) ? '(?:/[^/]+)?' : '/' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   // A lone "*" is the "not found" page. Landing there is exactly the problem.
@@ -173,11 +215,23 @@ const rewritten = (root: string, p: string) => ['next.config.js', 'next.config.m
 /** Triggers, links, labels and forms around a button make it work without code of its own. */
 function insideWired(el: ts.Node, sf: ts.SourceFile): boolean {
   for (let up: ts.Node | undefined = el.parent, own = true; up; up = up.parent) {
+    // trigger={<Button>Open</Button>}: whoever gets it makes it work.
+    if (ts.isJsxAttribute(up)) return true
     if (!ts.isJsxElement(up)) continue
     if (own && up.openingElement === el) { own = false; continue }
     const open = up.openingElement
     const tag = open.tagName.getText(sf)
     if (/Trigger$|Close$|Link$|^a$|^label$|^summary$|^[Ff]orm$|Item$|Menu/.test(tag) || attrOf(open, 'onClick') || attrOf(open, 'asChild')) return true
+  }
+  return false
+}
+
+/** type="submit" in a part of its own, or a <SubmitButton> that this file puts into a form: the form does the work. */
+function sendsForm(el: ts.Node, sf: ts.SourceFile): boolean {
+  if (attrText(el as Parameters<typeof attrText>[0], 'type') === 'submit') return true
+  for (let up = el.parent; up; up = up.parent) {
+    const name = ts.isFunctionDeclaration(up) ? up.name?.text : ts.isVariableDeclaration(up) && ts.isIdentifier(up.name) ? up.name.text : undefined
+    if (name && /^[A-Z]/.test(name)) return new RegExp(`<[fF]orm\\b[\\s\\S]*?<${name}\\b[\\s\\S]*?</[fF]orm>`).test(sf.text)
   }
   return false
 }

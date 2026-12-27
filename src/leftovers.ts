@@ -43,6 +43,9 @@ export function leftovers(root: string): LeftoverReport {
     if (unusedFiles.has(f) || /(^|\/)ui\//.test(f) || /^(scripts|server|api|functions|supabase|prisma)\//.test(f)) continue
     const info = openFile(root, f)
     if (!info) continue
+    // A box of parts like shadcn's: you take what you need, the rest is not litter.
+    const offered = [...info.sf.text.matchAll(/^export (?:const|function) ([A-Z]\w*)|^\s{2}([A-Z]\w*),?$/gm)].map((m) => m[1] ?? m[2])
+    if (offered.length >= 5 && offered.some((n) => wanted.has(n))) continue
     const uses = (name: string) => (info.sf.text.match(new RegExp(`(?<![\\w$]|(?<!\\.\\.)\\.)${name.replace(/\$/g, '\\$')}(?![\\w$])`, 'g'))?.length ?? 0) > 1
     for (const st of info.sf.statements) {
       const names: [string, ts.Node, string][] = []
@@ -59,7 +62,7 @@ export function leftovers(root: string): LeftoverReport {
   }
 
   // --- nearly the same file twice: Header.tsx and HeaderNew.tsx ---
-  const bodies = all.filter((f) => !/(^|\/)ui\//.test(f)).map((f) => ({ f, lines: usefulLines(openFile(root, f)?.sf.text ?? '') })).filter((x) => x.lines.length >= 12).slice(0, 400)
+  const bodies = all.filter((f) => !/(^|\/)ui\/|icons?\b|(^|\/)svgs?\//i.test(f)).map((f) => ({ f, lines: usefulLines(openFile(root, f)?.sf.text ?? '') })).filter((x) => x.lines.length >= 12).slice(0, 400)
   const twins: LeftoverReport['twins'] = []
   for (let i = 0; i < bodies.length; i++) {
     const set = new Set(bodies[i].lines)

@@ -18,7 +18,7 @@ export function thingsToTry(root: string): TryThis[] {
     add('login-back', 'Signing in', 'Sign out, then press the Back button.', 'You do not see private things again.')
     add('login-two', 'Signing in', 'Sign in as two different people, in two browsers. Copy a private address from one to the other.', 'The second person can not see or change what belongs to the first.')
   }
-  if (has(/stripe|razorpay|paypal|checkout|place.?order|pay now/i)) {
+  if (has(/from ['"](@?stripe|razorpay|react-razorpay|@?paypal|@lemonsqueezy|@paddle)|\bcheckout(Session|Url)|\/checkout\b|place.?order|pay now/i)) {
     add('pay-ok', 'Paying', 'Buy something, with your payment service in test mode.', 'You see a thank-you, and the order is there once.')
     add('pay-stop', 'Paying', 'Start to pay, then close the payment window.', 'Nothing is ordered, and the cart is still full.')
   }
@@ -31,9 +31,9 @@ export function thingsToTry(root: string): TryThis[] {
     add('save-other', 'Saving', 'Open the app on your phone or in another browser.', 'You see the same thing there.')
   }
   if (has(/\.delete\(|method:\s*['"]DELETE|deleteDoc|>\s*(Delete|Remove)\b/)) add('delete', 'Saving', 'Delete something.', 'It asks if you are sure, or lets you take it back.')
-  if (has(/type=["']file|dropzone|upload/i)) add('upload', 'Files', 'Add a very big photo from your phone, then a file that is not a photo.', 'The photo works. The other file gets a clear message.')
+  if (has(/type=["']file|dropzone|\bupload\w*\(/i)) add('upload', 'Files', 'Add a very big photo from your phone, then a file that is not a photo.', 'The photo works. The other file gets a clear message.')
   if (has(/type=["']search|placeholder=["'][^"']*search|\bsearch\w*\s*[,\]]/i)) add('search', 'Searching', 'Search for something that is not there, and for a word in capitals.', 'It says that nothing was found. Capitals make no difference.')
-  if (has(/emails\.send|sendMail|resend|sendgrid|resetPassword/i)) add('mail', 'Mail', 'Let the app send you a mail, to Gmail and to one other address.', 'It arrives, not in Spam, and its links open your live app.')
+  if (has(/emails\.send|sendMail|from ['"](resend|@sendgrid|nodemailer|postmark)|resetPassword(ForEmail)?\(/i)) add('mail', 'Mail', 'Let the app send you a mail, to Gmail and to one other address.', 'It arrives, not in Spam, and its links open your live app.')
   if (has(/openai|anthropic|generateText|streamText|gemini/i)) add('ai', 'AI', 'Ask it something rude, something very long, and something it can not know.', 'It stays polite, does not hang, and does not make things up as facts.')
   if (has(/dark:|ThemeProvider|prefers-color-scheme/)) add('dark', 'Looks', 'Switch between light and dark.', 'You can read everything in both.')
   add('phone', 'Looks', 'Open it on a real phone, and turn the phone on its side.', 'Nothing is cut off, and the keyboard does not hide the box you type in.')

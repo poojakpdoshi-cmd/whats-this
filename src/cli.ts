@@ -11,6 +11,16 @@ const HELP = `WhatsThis: click anything in your app and learn the code behind it
       --mcp               Also connect Claude Code and Cursor
       --explain=off|local|key|auto
   npx whats-this doctor   Check the setup and say what to fix
+  npx whats-this next     What should I do next? The three things that matter most (--prompt: a message for your AI)
+  npx whats-this help slow
+                          Find the right command with your own words
+  npx whats-this error "..."
+                          Explain an error from the terminal or your host (or: npm run build 2>&1 | npx whats-this error)
+  npx whats-this file useAuth
+                          What is this file, who uses it, and can I delete it?
+  npx whats-this package some-name
+                          Is this package real, before you install it? (asks npm, sends only the name)
+  npx whats-this hidden   What you marked as "not a problem"
   npx whats-this check    Is it ready to launch? Lists what to fix first (add --strict to fail a build on it)
   npx whats-this map      A map of your app: pages, parts, server calls, data (--out=MAP.md saves it)
   npx whats-this where pay button
@@ -60,6 +70,43 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const checks = await doctor(process.cwd())
     console.log(formatChecks(checks))
     return checks.some((c) => c.status === 'bad') ? 1 : 0
+  }
+  if (command === 'next') {
+    const { todoPrompt, todoText, whatNext } = await import('./todo.js')
+    const r = whatNext(process.cwd(), !rest.includes('--prompt'))
+    console.log(rest.includes('--prompt') ? todoPrompt(r.top) : todoText(process.cwd(), r))
+    return 0
+  }
+  if (command === 'error') {
+    const { explainPasted, pastedText } = await import('./crash.js')
+    let log = rest.filter((a) => a !== '--prompt').join(' ')
+    if (!log && !process.stdin.isTTY) { const parts: Buffer[] = []; for await (const c of process.stdin) parts.push(Buffer.from(c)); log = Buffer.concat(parts).toString('utf8') }
+    if (!log.trim()) { console.log('Put the message behind it, like: npx whats-this error "Port 5173 is in use"\nOr send a whole log: npm run build 2>&1 | npx whats-this error'); return 1 }
+    const c = explainPasted(process.cwd(), log)
+    console.log(rest.includes('--prompt') ? c.prompt : pastedText(c))
+    return 0
+  }
+  if (command === 'file') {
+    const { aboutFile, aboutText, filesNamed } = await import('./about.js')
+    if (!rest.length) { console.log('Say which one, like: npx whats-this file useAuth'); return 1 }
+    const about = aboutFile(process.cwd(), rest.join(' '))
+    const others = filesNamed(process.cwd(), rest.join(' ')).slice(1)
+    console.log(about ? aboutText(about) + (others.length ? `\n\nThe name also fits: ${others.join(', ')}` : '') : `There is no file like "${rest.join(' ')}" here.`)
+    return about ? 0 : 1
+  }
+  if (command === 'package') {
+    const { packageCheck, packageText } = await import('./pkgcheck.js')
+    if (!rest.length) { console.log('Say which one, like: npx whats-this package zustand'); return 1 }
+    const v = await packageCheck(rest.join(' '))
+    console.log(packageText(v))
+    return v.level === 'bad' ? 1 : 0
+  }
+  if (command === 'hidden') {
+    const { hiddenText, hide } = await import('./hidden.js')
+    const back = rest.find((a) => a.startsWith('--show='))?.slice(7)
+    if (back) console.log(hide(process.cwd(), back, '', true) ? 'It shows up in the checks again.' : 'Nothing is hidden under that code.')
+    else console.log(hiddenText(process.cwd()))
+    return 0
   }
   if (command === 'check') {
     const { launchCheck, launchText } = await import('./audit.js')
@@ -141,6 +188,15 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     return 0
   }
   if (command !== 'init') {
+    // "help slow", or a command that doesn't exist.
+    const words = command === 'help' ? rest.join(' ') : command?.startsWith('-') ? '' : argv.join(' ')
+    if (words) {
+      const { findTools, TOOLS } = await import('./finder.js')
+      const hits = findTools(words)
+      const line = (t: { name: string; about: string; cli?: string }) => `  ${t.name}\n    ${t.about}.\n    ${t.cli ? `npx whats-this ${t.cli}` : 'In your running app: press the WhatsThis button.'}`
+      console.log(hits.length ? `For "${words}":\n${hits.map(line).join('\n')}` : `WhatsThis has nothing for "${words}". All of it: npx whats-this help`)
+      return command === 'help' || TOOLS.some((t) => t.cli === command) ? 0 : 1
+    }
     console.log(HELP)
     return command && command !== '--help' && command !== 'help' ? 1 : 0
   }

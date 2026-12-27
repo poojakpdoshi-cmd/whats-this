@@ -1,4 +1,6 @@
 /** A map of your app: each page, the parts on it, and the data and server calls behind it. */
+import fs from 'node:fs'
+import path from 'node:path'
 import { elementsIn, filesBehind, openFile, pagesOf, sourceFiles, type Page } from './project.js'
 import { fileSteps } from './trace.js'
 
@@ -49,13 +51,20 @@ export function appMap(root: string): AppMap {
     return { ...p, parts: [...parts].sort(), files: behind, calls: list(calls), data: list(data) }
   })
   // Files that nothing seems to use. Entry files and special Next.js files are started by the tools themselves.
-  const special = /(^|\/)(main|index|route|layout|loading|error|not-found|template|default|middleware|proxy|instrumentation|global-error|opengraph-image|icon|sitemap|robots|manifest|_app|_document|_error|404|500|vite-env)\.[jt]sx?$|(^|\/)pages\/api\/|(^|\/)(scripts|server|api|functions|supabase|prisma)\//
-  const reached = new Set(files.filter((f) => special.test(f)).flatMap((f) => filesBehind(root, f)))
+  const special = /(^|\/)(main|index|route|layout|loading|error|not-found|template|default|middleware|proxy|instrumentation|instrumentation-client|global-error|opengraph-image|icon|sitemap|robots|manifest|_app|_document|_error|404|500|vite-env)\.[jt]sx?$|(^|\/)pages\/api\/|(^|\/)app\/(.*\/)?page\.[jt]sx?$|(^|\/)(scripts|server|backend|api|functions|supabase|prisma|drizzle|migrations)\/|(^|\/)(migrate|seed)\.[jt]s$/
+  // Named in package.json, index.html or a settings file: started from there.
+  const named = started(root)
+  const every = [...files.filter((f) => special.test(f) || named.includes(f)), ...pages.map((p) => p.file)]
+  const reached = new Set(every.flatMap((f) => filesBehind(root, f, 5000, true)))
   return {
     pages: out,
     shared: [...used].filter(([f, n]) => n > 1 && !/(^|\/)ui\//.test(f)).map(([f]) => f).sort(),
     unused: pages.length ? files.filter((f) => !seen.has(f) && !reached.has(f) && !/(^|\/)ui\//.test(f)) : [],
   }
+}
+
+function started(root: string): string {
+  try { return fs.readdirSync(root).filter((f) => /^package\.json$|^index\.html$|\.config\.[cm]?[jt]s$/.test(f)).map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n') } catch { return '' }
 }
 
 const definesCache = new WeakMap<object, Set<string>>()

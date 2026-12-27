@@ -57,7 +57,7 @@ describe('who can get in: Supabase', () => {
     put('package.json', '{"dependencies":{"@supabase/supabase-js":"2"}}')
     put('supabase/migrations/1_start.sql', sql)
     put('src/App.tsx', "export const load = () => supabase.from('locked').select()\nexport const more = () => supabase.from('elsewhere').select()")
-    expect(safe(/read and change a database table/)?.places).toEqual([{ file: 'supabase/migrations/1_start.sql', line: 2, note: 'orders' }])
+    expect(safe(/read and change a database table/)?.places).toMatchObject([{ file: 'supabase/migrations/1_start.sql', line: 2, note: 'orders' }])
     expect(notes(/Personal details/)).toEqual(['profiles: Read all'])
     expect(notes(/Anyone can change or delete rows/)).toEqual(['notes: All'])
     expect(notes(/Every signed-in person/)).toEqual(['posts: p2'])

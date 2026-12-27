@@ -2,8 +2,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
+import { resolveModule, scan, type FileInfo } from './trace.js'
+import { withoutHidden } from './hidden.js'
 import type { LaunchItem } from './audit.js'
-import { attrOf, elementsIn, isNext, lineIn, openFile, sourceFiles } from './project.js'
+import { attrOf, elementsIn, isNext, lineIn, onServerSide, openFile, sourceFiles } from './project.js'
 
 export interface Door { what: string; who: string; file: string; line: number }
 export interface SafetyReport {
@@ -26,6 +28,7 @@ const METHODS = /^(GET|POST|PUT|PATCH|DELETE)$/
 export function serverRoutes(root: string, files = sourceFiles(root)): ServerRoute[] {
   const out: ServerRoute[] = []
   const next = isNext(root)
+  const mounts = mountsIn(root, files)
   for (const f of files) {
     const app = /^(?:src\/)?app\/(?:(.*)\/)?route\.[jt]sx?$/.exec(f)
     const api = next ? /^(?:src\/)?pages\/(api\/.+)\.[jt]sx?$/.exec(f) : null
@@ -51,11 +54,27 @@ export function serverRoutes(root: string, files = sourceFiles(root)): ServerRou
     } else if (/\.(get|post|put|patch|delete)\(\s*['"`]\//.test(sf.text) && /\b(express|hono|fastify|koa|Router)\b/i.test(sf.text)) {
       const visit = (n: ts.Node) => {
         if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && /^(get|post|put|patch|delete)$/.test(n.expression.name.text) && n.arguments.length > 1 && ts.isStringLiteralLike(n.arguments[0]) && n.arguments[0].text.startsWith('/')) {
-          out.push({ method: n.expression.name.text.toUpperCase(), route: n.arguments[0].text, file: f, line: lineIn(quick, n), text: n.getText(sf), node: n })
+          out.push({ method: n.expression.name.text.toUpperCase(), route: `${mounts.get(f) ?? ''}${n.arguments[0].text}`.replace(/(.)\/$/, '$1'), file: f, line: lineIn(quick, n), text: n.getText(sf), node: n })
         }
         ts.forEachChild(n, visit)
       }
       visit(sf)
+    }
+  }
+  return out
+}
+
+/** app.use('/orders', orderRoutes): the addresses in that file start with /orders. */
+function mountsIn(root: string, files: string[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const f of files) {
+    const info = openFile(root, f)
+    if (!info || !/\.(use|route)\(\s*['"`]\//.test(info.sf.text)) continue
+    const { imports } = scan(info.sf)
+    for (const m of info.sf.text.matchAll(/\.(?:use|route)\(\s*['"`](\/[^'"`]*)['"`]\s*,[^;\n]*?(\w+)\s*\)/g)) {
+      const spec = imports.get(m[2])?.spec ?? new RegExp(`\\b${m[2]}\\s*=\\s*require\\(\\s*['"]([^'"]+)`).exec(info.sf.text)?.[1]
+      const abs = spec ? resolveModule(root, info.abs, spec) : null
+      if (abs) out.set(path.relative(root, abs).split(path.sep).join('/'), m[1].replace(/\/$/, ''))
     }
   }
   return out
@@ -66,10 +85,26 @@ const ADDS = /\.(insert|insertOne|insertMany|create|createMany|upsert|addDoc|set
 /** Things that happen for real although nothing in your database changes. */
 const ACTS = /\b(sendMail|emails\.send|messages\.create|charges\.create|paymentIntents\.create|refunds\.create)\b/
 /** map.delete(), headers.delete() and searchParams.delete() are not your data. */
-const HARMLESS = /\b(cookies\(\)|cookieStore|headers|searchParams|params|map|set|cache|seen|Object|crypto|hash|hmac|res|response)\w*\s*\.\s*(delete|set|update|create|remove)\s*\(/gi
+const HARMLESS = /(?:\(await cookies\(\)\)|\b(cookies\(\)|cookieStore|headers|searchParams|params|map|set|cache|seen|Object|crypto|hash|hmac|res|response)\w*)\s*\.\s*(delete|set|update|create|remove)\s*\(/gi
 const changesData = (text: string) => CHANGES.test(text.replace(HARMLESS, ''))
 const addsData = (text: string) => ADDS.test(text.replace(HARMLESS, ''))
-const KNOWS_WHO = /\b(auth|getServerSession|getSession|getUser|currentUser|requireUser|requireAuth|requireAdmin|isAdmin|verifyToken|verifyIdToken|authenticate\w*|authorize\w*|protect|withAuth|jwt\w*|session|userId|user_id|bearer|authorization|x-api-key|CRON_SECRET|getToken|validateRequest|passport|clerk\w*)\b/i
+const KNOWS_WHO = /\b(\w*(?:authenticat|authoriz)\w*|(?:ensure|require|check|is|assert|must|get|with|verify)(?:Current)?(?:Auth|Login|LoggedIn|SignedIn|Admin|User|Session|Owner|Permission|Role)\w*|hasPermission|auth|getServerSession|getSession|getUser|currentUser|requireUser|requireAuth|requireAdmin|isAdmin|verifyToken|verifyIdToken|authenticate\w*|authorize\w*|protect|withAuth|jwt\w*|session|userId|user_id|bearer|authorization|x-api-key|CRON_SECRET|getToken|validateRequest|passport|clerk\w*)\b/i
+/** What the functions it calls look like inside, one step away: getMe() may be where the login check lives. */
+function helpersOf(root: string, info: FileInfo, text: string): string {
+  const { imports } = scan(info.sf)
+  const body = (at: FileInfo, name: string) => at.sf.statements.find((s) => (ts.isFunctionDeclaration(s) && s.name?.text === name) || (ts.isVariableStatement(s) && s.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)))?.getText(at.sf) ?? ''
+  const out: string[] = []
+  for (const name of new Set([...text.matchAll(/(?<![.\w])([a-zA-Z_]\w*)\s*\(/g)].map((m) => m[1]))) {
+    const here = body(info, name)
+    if (here && here !== text) { out.push(here); continue }
+    const imp = imports.get(name)
+    const abs = imp ? resolveModule(root, info.abs, imp.spec) : null
+    const there = abs ? openFile(root, path.relative(root, abs).split(path.sep).join('/')) : null
+    if (there) out.push(body(there, imp!.name))
+  }
+  return out.join('\n')
+}
+
 const PAID_AI = /\b(openai|anthropic|generateText|streamText|generateObject|streamObject|GoogleGenerativeAI|GoogleGenAI|replicate|elevenlabs|fal\.(run|subscribe))\b/i
 const LIMITS = /rate.?limit|limiter|too many requests|\b429\b|quota|credits?\b/i
 
@@ -157,6 +192,8 @@ function sqlFiles(root: string): { file: string; text: string }[] {
   return out.sort((a, b) => Number(b.includes('/migrations/')) - Number(a.includes('/migrations/')) || (a < b ? -1 : 1)).map((file) => ({ file, text: read(root, file) }))
 }
 
+const CHECKS = 'It checks who is asking'
+
 export function safetyCheck(root: string): SafetyReport {
   const items = new Map<string, LaunchItem>()
   const doors: Door[] = []
@@ -177,7 +214,8 @@ export function safetyCheck(root: string): SafetyReport {
   const usesSupabase = deps.some((d) => d.startsWith('@supabase/')) || /from ['"]@supabase\//.test(allText)
   if (usesSupabase || sql.length) {
     const tables = tablesIn(sql)
-    const asked = new Set([...allText.matchAll(/\.from\(\s*['"`](\w+)['"`]\s*\)/g)].map((m) => m[1].toLowerCase()))
+    // Asked with the key every visitor has. The server's own key opens locked tables too.
+    const asked = new Set(files.map((f) => openFile(root, f)?.sf.text ?? '').filter((t) => !/service_?role/i.test(t)).flatMap((t) => [...t.matchAll(/(\w*)\s*\.from\(\s*['"`](\w+)['"`]\s*\)/g)]).filter((m) => !/admin|service/i.test(m[1])).map((m) => m[2].toLowerCase()))
     for (const t of tables.values()) {
       if (!t.locked) {
         add('fix', 'Anyone can read and change a database table', 'This table has no "row level security", and the key that opens your Supabase database is in every visitor\'s browser. Turn it on for this table, and add a rule for who may read and change which rows.', t.file, t.line, t.name)
@@ -231,23 +269,26 @@ export function safetyCheck(root: string): SafetyReport {
   // --- your own server ---
   const guarded = guardFor(root)
   for (const r of serverRoutes(root, files)) {
-    const whole = openFile(root, r.file)!.sf.text
+    const info = openFile(root, r.file)!
+    const whole = info.sf.text
+    const helpers = helpersOf(root, info, r.text)
+    const building = /NODE_ENV\s*!==?\s*['"]development|NODE_ENV\s*===?\s*['"]production/.test(r.text + helpers)
     const action = r.method === 'ACTION'
     const at = action ? `the server action "${r.route}"` : `${r.method === 'ANY' ? '' : r.method + ' '}${r.route}`
     const hook = /webhook/i.test(r.route)
-    const known = KNOWS_WHO.test(r.text.replace(/^.*?\(/, '(')) || (!action && guarded(r.route))
+    const known = KNOWS_WHO.test(r.text.replace(/^.*?\(/, '(')) || KNOWS_WHO.test(helpers) || (!action && guarded(r.route))
       // app.use(requireLogin) above it, in Express and the like.
-      || /\.use\([^)]*\b(auth|requireAuth|requireLogin|protect|verify\w*|passport)\w*/i.test(whole)
+      || /\.use\((?!\s*['"`])[^)]*\b(auth|\w*authenticat\w*|requireAuth|requireLogin|protect|verify\w*|passport(?!\.(initialize|session)))\w*/i.test(whole)
     const paid = PAID_AI.test(r.text) || (PAID_AI.test(whole.split('\n').filter((l) => /^import|require\(/.test(l)).join('\n')) && /\b(create|generate|stream|run|chat|send)\w*\(/.test(r.text))
     const changes = changesData(r.text), adds = addsData(r.text)
     if (hook && /stripe|razorpay|paypal|clerk|lemon|paddle|webhook/i.test(whole) && !/constructEvent|signature|verify|hmac|svix|timingSafeEqual/i.test(whole)) add('fix', 'Anyone can pretend to be your payment service', 'This address believes whatever it is sent, so a stranger could mark an order as paid. Check the signature that the service sends along.', r.file, r.line, at)
-    else if (!known && !hook) {
+    else if (!known && !hook && !building) {
       if (changes && action) add('fix', 'Anyone may be able to change or delete data', 'WhatsThis found no login check in this code on your server. A server action can be called by anyone who opens your app, also without the button. Check who is asking first, inside that code.', r.file, r.line, at)
       else if (changes) add('fix', 'A server address changes data without asking who it is', 'WhatsThis found no login check in it. Anyone who finds this address could change or delete your data. Check who is asking first, inside that code.', r.file, r.line, at)
       else if (paid && !LIMITS.test(whole)) add('look', 'Strangers could run up your AI bill', 'This address calls a paid AI service for anyone who asks, as often as they like. Ask people to sign in, or limit how often one person can use it.', r.file, r.line, at)
       else if (adds && r.method !== 'GET' && !LIMITS.test(whole)) add('look', 'Anyone can add things without signing in', 'Fine for a contact form or a guest order. For anything else, check who is asking first.', r.file, r.line, at)
     }
-    doors.push({ what: at, who: known ? 'It checks who is asking' : hook ? 'Another service calls this' : `Anyone${changes ? ', and it changes data' : adds ? ', and it adds data' : ''}`, file: r.file, line: r.line })
+    doors.push({ what: at, who: known ? CHECKS : building ? 'Only you, while you build' : hook ? 'Another service calls this' : `Anyone${changes ? ', and it changes data' : adds ? ', and it adds data' : ''}`, file: r.file, line: r.line })
     // The whole message straight into the database.
     const body = [...r.text.matchAll(/(?:const|let)\s+(\w+)\s*=\s*(?:await\s+(?:req|request|c\.req)\.json\(\)|(?:req|request)\.body)\s*(?:;|\n|$)/g)].map((m) => m[1])
     if (body.some((b) => new RegExp(`\\.(insert|update|create|upsert|updateOne|insertOne|findByIdAndUpdate)\\([^)]*?(\\bdata:\\s*${b}\\b(?!\\.)|\\.\\.\\.${b}\\b(?!\\.)|[(,\\[]\\s*${b}\\s*[\\]),])`).test(r.text.replace(/\s+/g, ' ')))) add('look', 'People could set things they should not', 'Everything that is sent goes straight into your database, also fields like "isAdmin" or "price". List the fields you accept, one by one.', r.file, r.line, at)
@@ -259,7 +300,7 @@ export function safetyCheck(root: string): SafetyReport {
     const file = openFile(root, f)
     if (!file) continue
     const { sf } = file
-    const onServer = (next && (/(^|\/)(route|middleware|proxy)\.[jt]s$|(^|\/)pages\/api\//.test(f) || /^\s*['"]use server['"]/.test(sf.text))) || /^(server|api|functions|supabase|scripts|prisma)\//.test(f)
+    const onServer = onServerSide(f, sf.text, next)
     const visit = (n: ts.Node) => {
       if (ts.isCallExpression(n) && n.arguments[0]) {
         const name = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText(sf)
@@ -279,12 +320,18 @@ export function safetyCheck(root: string): SafetyReport {
     visit(sf)
     if (!/(^|\/)ui\//.test(f)) for (const { el, loc, line } of elementsIn(file)) {
       const html = attrOf(el, 'dangerouslySetInnerHTML')?.initializer?.getText(sf)
-      if (html && !/sanitize|purify|JSON\.stringify|escape|highlight|__html:\s*['"`][^$]*['"`]\s*\}/i.test(html) && !/sanitize|purify/i.test(sf.text)) add('look', 'Text is put on the page as code', 'If any of it was typed by people, they could run their own code in your visitors\' browsers. Clean it first (DOMPurify does that), or show it as normal text.', f, line, undefined, loc)
+      if (html && !/sanitize|purify|JSON\.stringify|escape|highlight|__html:\s*['"`][^$]*['"`]\s*\}/i.test(html) && !/sanitize|purify/i.test(sf.text) && !fixedText(html, sf.text)) add('look', 'Text is put on the page as code', 'If any of it was typed by people, they could run their own code in your visitors\' browsers. Clean it first (DOMPurify does that), or show it as normal text.', f, line, undefined, loc)
     }
   }
+  // What anyone can do comes first.
+  const open = (d: Door) => (/changes data/.test(d.who) ? 0 : /adds data/.test(d.who) ? 1 : /^(Anyone|Every)/.test(d.who) ? 2 : d.who === CHECKS ? 4 : 3)
+  doors.sort((a, b) => open(a) - open(b))
   const rank = { fix: 0, look: 1, tidy: 2 }
-  return { items: [...items.values()].sort((a, b) => rank[a.level] - rank[b.level]), doors, unseen }
+  return { items: withoutHidden(root, [...items.values()].sort((a, b) => rank[a.level] - rank[b.level])), doors, unseen }
 }
+
+/** __html: THEME_SCRIPT, a text that is written in the same file and has nothing filled in. */
+const fixedText = (html: string, text: string) => { if (/__html:\s*`(?:[^`$]|\$(?!\{)|\$\{[A-Z_]+(\.\w+)*\})*`/.test(html)) return true; const name = /__html:\s*(\w+)\s*[,}]/.exec(html)?.[1]; return !!name && new RegExp(`const ${name}\\s*(?::\\s*string\\s*)?=\\s*(\`(?:[^\`$]|\\$(?!\\{)|\\$\\{[A-Z_]+\\})*\`|'[^']*'|"[^"]*")`).test(text) }
 
 export function safetyHeadline(r: SafetyReport): string {
   const n = (l: string) => r.items.filter((i) => i.level === l).length
@@ -298,6 +345,6 @@ export const SAFETY_LIMIT = "It reads the code in this folder and tries nothing 
 export function safetyText(r: SafetyReport): string {
   return [safetyHeadline(r) + '.',
     ...r.items.flatMap((i) => ['', `${i.level === 'fix' ? '✗' : '!'} ${i.title}`, `  ${i.why}`, ...i.places.slice(0, 5).map((p) => `  - ${p.file}, line ${p.line}${p.note ? ` (${p.note})` : ''}`), ...(i.places.length > 5 ? [`  - and ${i.places.length - 5} more`] : [])]),
-    ...(r.doors.length ? ['', 'Who can use what:', ...r.doors.slice(0, 40).map((d) => `  - ${d.what}: ${d.who}`)] : []),
+    ...(r.doors.length ? ['', 'Who can use what:', ...r.doors.filter((d) => d.who !== CHECKS).slice(0, 40).map((d) => `  - ${d.what}: ${d.who}`), ...((n) => (n > 6 ? [`  - ${n} more: they check who is asking`] : r.doors.filter((d) => d.who === CHECKS).map((d) => `  - ${d.what}: ${d.who}`)))(r.doors.filter((d) => d.who === CHECKS).length)] : []),
     ...(r.unseen.length ? ['', ...r.unseen] : []), '', SAFETY_LIMIT].join('\n')
 }

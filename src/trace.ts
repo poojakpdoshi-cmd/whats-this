@@ -43,7 +43,7 @@ export interface TraceResult {
   errorScreen?: boolean
 }
 
-const SOURCE_EXT = ['.tsx', '.ts', '.jsx', '.js']
+const SOURCE_EXT = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs', '.mts']
 const EVENTS: Record<string, string> = {
   onClick: 'When you click it', onSubmit: 'When you submit it', onChange: 'When you change it',
   onInput: 'When you type in it', onKeyDown: 'When you press a key in it', onBlur: 'When you leave it',
@@ -93,12 +93,34 @@ export function safeProjectPath(root: string, rel: string): string | null {
 
 const isAlias = (spec: string) => spec.startsWith('@/') || spec.startsWith('~/')
 
+const ownNames = new Map<string, { at: number; base: string | null; paths: [string, string[]][] }>()
+/** "baseUrl" and "paths" in tsconfig: components/Footer or @app/Footer can be a file of yours. */
+function ownFolders(root: string, spec: string): string[] {
+  let own = ownNames.get(root)
+  if (!own || Date.now() - own.at > 3000) {
+    own = { at: Date.now(), base: null, paths: [] }
+    for (const f of ['tsconfig.json', 'tsconfig.app.json', 'jsconfig.json']) {
+      const file = path.join(root, f)
+      if (!fs.existsSync(file)) continue
+      const o = ts.parseConfigFileTextToJson(file, fs.readFileSync(file, 'utf8')).config?.compilerOptions ?? {}
+      if (typeof o.baseUrl === 'string') own.base ??= path.resolve(root, o.baseUrl)
+      for (const [k, v] of Object.entries(o.paths ?? {})) if (Array.isArray(v)) own.paths.push([k, v.filter((x): x is string => typeof x === 'string').map((x) => path.resolve(root, o.baseUrl ?? '.', x))])
+    }
+    ownNames.set(root, own)
+  }
+  const named = own.paths.flatMap(([k, to]) => (k.endsWith('*') ? (spec.startsWith(k.slice(0, -1)) ? to.map((t) => t.replace('*', spec.slice(k.length - 1))) : []) : k === spec ? to : []))
+  return named.length ? named : own.base ? [path.join(own.base, spec)] : []
+}
+
 export function resolveModule(root: string, fromAbs: string, spec: string): string | null {
   let bases: string[]
   if (spec.startsWith('.')) bases = [path.resolve(path.dirname(fromAbs), spec)]
   // Vite apps point @/ at src/. Next.js apps point it at src/ or at the main folder.
-  else if (isAlias(spec)) bases = [path.resolve(root, 'src', spec.slice(2)), path.resolve(root, spec.slice(2))]
-  else return null
+  else if (isAlias(spec)) bases = [path.resolve(root, 'src', spec.slice(2)), path.resolve(root, spec.slice(2)), ...ownFolders(root, spec)]
+  else bases = ownFolders(root, spec)
+  if (!bases.length) return null
+  // './app.js' in TypeScript often means app.ts.
+  bases = bases.flatMap((b) => (/\.[cm]?jsx?$/.test(b) ? [b, b.replace(/\.[cm]?jsx?$/, '')] : [b]))
   const tries = bases.flatMap((base) => [base, ...SOURCE_EXT.map((e) => base + e), ...SOURCE_EXT.map((e) => path.join(base, 'index' + e))])
   for (const t of tries) {
     if (fs.existsSync(t) && fs.statSync(t).isFile()) return safeProjectPath(root, path.relative(root, t))

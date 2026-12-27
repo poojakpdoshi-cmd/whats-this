@@ -5,6 +5,7 @@
 import { checkPage, type CheckOptions, type PartLike } from './check.js'
 import { makeTools, TOOLS_CSS } from './tools.js'
 import { watchCrashes, type SentFrame } from './crashwatch.js'
+import { did } from './start.js'
 import { getLang, LANGS, setLang } from './i18n.js'
 import { comparePages, steady, headline, placeOf, nameOf, type Finding, type PageSnapshot } from './compare.js'
 
@@ -176,7 +177,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
       if (stopNow?.signal.aborted) return failed('Stopped. Nothing was remembered.')
       if (!snapshot.parts.length && !snapshot.text.length) return failed("The page looks empty, so there's nothing to remember yet.")
       await send('baseline', { snapshot })
-      busy = false; checkedRev = ''
+      busy = false; checkedRev = ''; did('remember')
       await refresh(); home('Remembered. Now ask your AI for the change you want.', snapshot.skipped)
     } catch { failed("That didn't work. Is your app still running?") }
   }
@@ -251,6 +252,8 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
     const changed = !!r && !!status?.edits.length
     body.append(el('h2', '', changed ? 'Your code changed' : r ? 'Ready for your next change' : 'Before you ask your AI for a change'))
     if (note) body.append(el('p', '', note))
+    const first = tools.firstSteps()
+    if (first && !note && !changed) body.append(first)
     if (changed) {
       body.append(button('See what broke', 'run', () => void check()), ...undoRow())
     } else {
@@ -353,6 +356,7 @@ export function mountPanel(shadow: ShadowRoot, deps: PanelDeps): Panel {
     },
     close() { box.style.display = 'none'; atHome = true; deps.unshow() },
     wrongInto(target, info, live) {
+      did('click') // a card is open, so they found the way in
       const start = button("Something's wrong with this", 'plainbtn', () => {
         target.textContent = ''
         const words = el('textarea'); words.rows = 2; words.id = 'wt-wrong'; words.placeholder = 'For example: it says paid but no order shows up'

@@ -4,6 +4,9 @@
  *
  *   npx whats-this mcp      (run from your project folder; your agent starts it for you)
  */
+import { aboutFile, aboutText } from './about.js'
+import { packageCheck, packageText } from './pkgcheck.js'
+import { todoPrompt, todoText, whatNext } from './todo.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
@@ -131,6 +134,24 @@ export function createMcpServer(root: string): McpServer {
     description: 'What to fix before other people use this app, read from the code: keys in the code, links to pages that do not exist, buttons that do nothing, addresses that only work on this computer, filler text, missing error messages. Use it when they ask "is it ready", "can I publish it" or "what is missing".',
     inputSchema: {},
   }, async () => text(launchText(launchCheck(root))))
+
+  server.registerTool('whatsthis_next', {
+    title: 'What should I do next?',
+    description: 'The three things that matter most right now in this app, worst first, with files, lines and what to change. It puts the launch check, the open doors, costs, settings and the last checks in the browser together, and says what was fixed since the last look. Use it when they ask "what now", "what is missing" or "improve my app", and again after you fixed something. Fix one at a time and wait for their yes.',
+    inputSchema: {},
+  }, async () => { const r = whatNext(root); return text(`${todoText(root, r)}${r.top.length ? `\n\n${todoPrompt(r.top)}` : ''}`) })
+
+  server.registerTool('whatsthis_about_file', {
+    title: 'What is this file?',
+    description: 'What a file is for, in plain words: what it shows, what it calls, which pages and files use it, and whether it can be deleted. Takes a path or just a name like "useAuth" or "package.json". Use it before you change a file, to see what else changes along, and when they ask what a file is.',
+    inputSchema: { name: z.string().describe('A path or a name, like src/hooks/useAuth.ts or useAuth') },
+  }, async ({ name }) => { const a = aboutFile(root, name); return text(a ? aboutText(a) : `There is no file like "${name.slice(0, 80)}" in this project.`) })
+
+  server.registerTool('whatsthis_check_package', {
+    title: 'Is this package real?',
+    description: 'Asks npm if a package exists, how many people use it, how old it is, and if its name is a trick on a well-known one. Use it before you add any package to the project. Only the name is sent.',
+    inputSchema: { name: z.string().describe('The package name, like zustand') },
+  }, async ({ name }) => text(packageText(await packageCheck(name))))
 
   server.registerTool('whatsthis_app_map', {
     title: 'Map of the app',

@@ -9,7 +9,7 @@ import ts from 'typescript'
 import fs from 'node:fs'
 import path from 'node:path'
 import { safeProjectPath, type TraceResult } from './trace.js'
-import { redactSecrets, looksSecret } from './secrets.js'
+import { hasKey, redactSecrets } from './secrets.js'
 
 export type Provider = 'ollama' | 'anthropic' | 'openai'
 
@@ -167,25 +167,29 @@ export function riskChecks(root: string, trace: TraceResult): string[] {
   const onServer = new Set(steps.filter((s) => s.server && s.file).map((s) => s.file!))
   if (trace.file && !/^\s*(\/\/.*\s*)*['"]use server['"]/.test(source)) onServer.delete(trace.file)
 
-  if (talksToServer && trace.handlers.some((h) => /^When you (click|submit) it/.test(h.event)) && !(trace.guarded ?? (/\bdisabled\s*=/.test(elementLine) || /\bdisabled\s*=/.test(code)))) {
+  // Signing out has nothing to save: twice is as good as once, and a failure is no news.
+  const leaving = /\b(sign_?out|log_?out)\w*\(/i.test(code + serverCode) && !steps.some((s) => s.kind === 'database' && !s.server)
+  if (!leaving && talksToServer && trace.handlers.some((h) => /^When you (click|submit) it/.test(h.event)) && !(trace.guarded ?? (/\bdisabled\s*=/.test(elementLine) || /\bdisabled\s*=/.test(code)))) {
     risks.push("You can tap it again while it's still working, so it may run twice (for example, two orders). Turning the button off while it works fixes this.")
   }
-  const catches = /\btry\s*\{|\.catch\(/
-  if (trace.errorScreen && !calls) {
+  const catches = /\btry\s*\{|\.catch\(|\bonError\b|\btoast\.promise\(|\bisError\b|\bok\b[^;]{0,60}?(toast|alert|throw|set\w*(Error|Message))\b/
+  if (leaving) { /* nothing to lose */ }
+  else if (trace.errorScreen && !calls) {
     if (!catches.test(code + serverCode) && !hasErrorFile(root)) risks.push("If this fails on your server, the whole page is replaced by an error screen. Catching the error in that code, or adding an error.tsx file with a friendly message, fixes this.")
   } else if (talksToServer && !catches.test(code)) {
     risks.push("If the server fails, nothing tells the person using your app. The app may just look stuck.")
   }
-  if (/\bfetch\(/.test(code) && !/\.ok\b|\.status\b/.test(code)) {
+  // Reading a picked file ("blob:") is not a call to a server.
+  if (/\bfetch\(/.test(code) && !(/['"]blob:/.test(code) && code.match(/\bfetch\(/g)!.length === 1) && !/\.ok\b|\.status\b/.test(code)) {
     risks.push("It doesn't check whether the server said yes, so a failed save can look like it worked.")
   }
-  if (/\b(changes (a row|rows) in|deletes (a row|rows) from) the "/.test(steps.filter((s) => s.server).map((s) => s.text).join('\n')) && !/auth|session|user|cookie|header|token|role|admin/i.test(serverCode)) {
+  if (/\b(changes (a row|rows) in|deletes (a row|rows) from) the "/.test(steps.filter((s) => s.server).map((s) => s.text).join('\n')) && !/NODE_ENV|auth|session|user|cookie|header|token|role|admin/i.test(serverCode)) {
     risks.push("WhatsThis found no login check in the code on your server. Anyone who finds this address could change or delete your data. Checking who is asking, inside that code, fixes this.")
   }
-  if ([...onServer].some((f) => looksSecret(read(f)))) {
+  if ([...onServer].some((f) => hasKey(read(f)))) {
     risks.push('A secret key or password seems to be written in the code on your server. If you share this code, for example on GitHub, others can read it. Moving it to a .env.local file fixes this.')
   }
-  if (looksSecret(trace.files.filter((f) => !onServer.has(f)).map(read).join('\n'))) {
+  if (hasKey(trace.files.filter((f) => !onServer.has(f)).map(read).join('\n'))) {
     risks.push('A secret key or password seems to be written in this code. Anyone can see front-end code, so it should live on a server instead.')
   }
   return risks
